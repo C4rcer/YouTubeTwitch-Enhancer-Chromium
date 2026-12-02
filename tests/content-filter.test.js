@@ -210,7 +210,9 @@ function loadContentHarness(watched, options = {}) {
             return dom ? dom.querySelector(selector) : null;
         },
         querySelectorAll(selector) { return dom ? dom.querySelectorAll(selector) : []; },
-        getElementById(id) { return elements.get(id) || null; },
+        getElementById(id) {
+            return elements.get(id) || (options.elements && options.elements[id]) || null;
+        },
         createElement: tag => new (require('./mini-dom').MiniElement)(tag)
     };
 
@@ -296,6 +298,7 @@ function loadContentHarness(watched, options = {}) {
     };
     context.self = context;
     context.window = context;
+    if (options.AudioContext) context.AudioContext = options.AudioContext;
 
     let source = fs.readFileSync(CONTENT_PATH, 'utf8');
     const hook = `
@@ -311,6 +314,15 @@ function loadContentHarness(watched, options = {}) {
         getSettings() { return settings; },
         rebuildDerived,
         setVolumeBoost,
+        ensureBoostGraph,
+        updateBoostUI,
+        onCompClick,
+        instanceId: INSTANCE_ID,
+        spyToast() {
+            const seen = [];
+            toast = message => { seen.push(message); };
+            return seen;
+        },
         nativeAtMax,
         nativeVolume,
         onPlayerWheel,
@@ -1970,4 +1982,143 @@ test('Chromium asks the MAIN world whether the player is live, synchronously', (
     assert.equal(page.video.playbackRate, 1.5);
     assert.deepEqual(api.postedMessages.map(item => item.message.type), ['ytb-set-rate'],
         'the live check itself posts no messages');
+});
+
+// Web Audio stand-in that records which elements were routed through it.
+function fakeAudio() {
+    const routed = [];
+    const node = () => ({ connect() {}, disconnect() {} });
+    const param = () => ({ value: 0 });
+    class AudioContext {
+        constructor() { this.state = 'running'; this.destination = node(); }
+        createMediaElementSource(element) {
+            routed.push(element);
+            // What a browser does that allows one source node per element.
+            if (element.sourceTaken) throw Object.assign(new Error('already connected'), { name: 'InvalidStateError' });
+            return node();
+        }
+        createGain() { return Object.assign(node(), { gain: { value: 1 } }); }
+        createDynamicsCompressor() {
+            return Object.assign(node(), {
+                threshold: param(), knee: param(), ratio: param(), attack: param(), release: param()
+            });
+        }
+        resume() { return Promise.resolve(); }
+    }
+    return { AudioContext, routed };
+}
+
+// A watch page at YouTube's 100% whose player something may already route.
+function boostPage(mark, saved) {
+    const yt = normalizingPlayer(1);
+    Object.assign(yt.video, mark.props);
+    Object.assign(yt.video.dataset, mark.dataset);
+    const audio = fakeAudio();
+    const api = loadContentHarness(new Set(), {
+        player: yt.player, dom: yt.dom, AudioContext: audio.AudioContext, elements: mark.elements
+    });
+    api.configure({ settings: Object.assign({
+        enabled: true, volumeBoost: 1, wheelVolume: true,
+        blockShorts: false, hideSidebarSpinner: false, hideEndScreen: false
+    }, saved) });
+    api.setPath('/watch?v=dQw4w9WgXcQ');
+    return { yt, api, routed: audio.routed, toasts: api.spyToast() };
+}
+
+// Firefox routes an element a second time without complaint, and both graphs
+// then play it in full (measured on Firefox 147, 2026-11-27). The cases are
+// what the element looks like once something else has it.
+const ROUTED_ELSEWHERE = [
+    ['another add-on or the site', { props: { mozAudioCaptured: true } }, 'something else already processes'],
+    ['Forte', { props: { mozAudioCaptured: true }, dataset: { forteWired: 'k3x9' } }, 'Forte already handles'],
+    ['an updated-away copy of this add-on', { props: { mozAudioCaptured: true }, dataset: { ytbBoostWired: 'previous-copy' } },
+        'needs a page reload']
+];
+
+test('the volume boost routes a free player once and marks it', () => {
+    const page = boostPage({});
+    page.api.onPlayerWheel(page.yt.wheel(-1));
+    page.api.onPlayerWheel(page.yt.wheel(-1));
+    assert.equal(page.routed.length, 1);
+    assert.equal(page.yt.video.dataset.ytbBoostWired, page.api.instanceId, 'the marker other add-ons look for');
+    assert.equal(page.api.getSettings().volumeBoost, 1.1);
+    assert.equal(page.toasts.length, 0);
+});
+
+for (const [who, mark, says] of ROUTED_ELSEWHERE) {
+    test('the volume boost leaves a player alone that ' + who + ' already routed', () => {
+        const page = boostPage(mark);
+
+        page.api.onPlayerWheel(page.yt.wheel(-1));
+        page.api.onPlayerWheel(page.yt.wheel(-1));
+        assert.equal(page.routed.length, 0, 'a second route would play the sound twice');
+        assert.equal(page.api.getSettings().volumeBoost, 1, 'nothing is boosted');
+        assert.equal(page.toasts.length, 1, 'said once for a burst of wheel steps');
+        assert.match(page.toasts[0], /^Volume boost /);
+        assert.ok(page.toasts[0].includes(says), page.toasts[0]);
+
+        assert.equal(page.api.ensureBoostGraph(), false);
+        page.api.onCompClick(null);
+        assert.equal(page.routed.length, 0, 'the compressor needs the same route');
+        assert.equal(page.api.getSettings().ytCompressorOn, false);
+        assert.match(page.toasts[1], /^Compressor /);
+        assert.ok(page.toasts[1].includes(says), page.toasts[1]);
+
+        // Below 100% the wheel still moves YouTube's own volume.
+        page.api.onPlayerWheel(page.yt.wheel(1));
+        assert.deepEqual(page.yt.calls.slice(-1), [95]);
+    });
+}
+
+test('a browser that refuses the second route is asked once, and nothing is boosted', () => {
+    const page = boostPage({ props: { sourceTaken: true } });
+
+    page.api.onPlayerWheel(page.yt.wheel(-1));
+    assert.equal(page.routed.length, 1, 'nothing on the element told beforehand');
+    assert.equal(page.api.getSettings().volumeBoost, 1);
+    assert.ok(page.toasts[0].includes('something else already processes'), page.toasts[0]);
+
+    page.api.onPlayerWheel(page.yt.wheel(-1));
+    page.api.onCompClick(null);
+    assert.equal(page.api.ensureBoostGraph(), false);
+    assert.equal(page.routed.length, 1, 'not tried again');
+    assert.equal(page.api.getSettings().ytCompressorOn, false);
+});
+
+test('a saved boost stays saved on a player it cannot be used on', () => {
+    const page = boostPage({ props: { mozAudioCaptured: true } }, { volumeBoost: 2 });
+
+    assert.equal(page.api.ensureBoostGraph(), false, 'the first click does not route it either');
+    page.api.onPlayerWheel(page.yt.wheel(1));
+    assert.deepEqual(page.yt.calls.slice(-1), [95], "the wheel steps down from YouTube's 100%, not from 200%");
+    assert.equal(page.routed.length, 0);
+    assert.equal(page.api.getState().settings.volumeBoost, 2, 'kept for the players where it works');
+});
+
+test('the boost slider says why it cannot be used, and comes back on a free player', () => {
+    const input = h('input', { type: 'range' });
+    const label = h('span', { class: 'ytb-bs-label' });
+    const wrap = h('div', { id: 'ytb-boost-slider' }, input, label);
+    const page = boostPage({ props: { mozAudioCaptured: true }, elements: { 'ytb-boost-slider': wrap } }, { volumeBoost: 2 });
+    wrap.dataset.ytbOwner = page.api.instanceId;
+
+    page.api.updateBoostUI();
+    assert.equal(wrap.classList.contains('ytb-blocked'), true);
+    assert.equal(input.disabled, true);
+    assert.equal(label.textContent, 'off');
+    assert.equal(wrap.classList.contains('ytb-boosting'), false, 'not shown as boosting at 200%');
+    assert.match(wrap.title, /Routing it twice would double the volume/);
+
+    page.yt.video.dataset.ytbBoostWired = 'previous-copy';
+    page.api.updateBoostUI();
+    assert.equal(label.textContent, 'reload');
+    assert.match(wrap.title, /Reload the page/);
+
+    delete page.yt.video.dataset.ytbBoostWired;
+    page.yt.video.mozAudioCaptured = false;
+    page.api.updateBoostUI();
+    assert.equal(wrap.classList.contains('ytb-blocked'), false);
+    assert.equal(input.disabled, false);
+    assert.equal(label.textContent, '200%');
+    assert.match(wrap.title, /^Volume boost: shown while volume is at 100%/);
 });

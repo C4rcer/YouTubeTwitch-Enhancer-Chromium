@@ -154,6 +154,14 @@
             <span class="t-text">Hide extension overlays<small>Removes streamer-installed extension panels, the overlay dock, and their notifications from the player.</small></span>
         </label>
         <label class="toggle">
+            <input type="checkbox" id="set-wheelvol">
+            <span class="t-text">Scroll over the player for volume<small>The mouse wheel over the player changes Twitch's volume in steps of 5%, and above 100% the volume boost (up to 500%). The page itself does not scroll while the pointer is on the player. The front-page and mini players are left alone.</small></span>
+        </label>
+        <label class="toggle">
+            <input type="checkbox" id="set-wheelext">
+            <span class="t-text">Scroll volume through extension overlays<small>Some channels lay an interactive extension over the whole video, and the wheel then never reaches Twitch's player. With this on, the mouse goes through those overlays: the wheel works there too, but the overlays can no longer be clicked.</small></span>
+        </label>
+        <label class="toggle">
             <input type="checkbox" id="set-compbtn">
             <span class="t-text">Audio compressor button<small>🎚 Comp button on the player: evens out quiet talkers and loud game audio (FFZ-style leveller). Its on/off state is remembered.</small></span>
         </label>

@@ -42,6 +42,7 @@
     // in-place extension update the old script keeps its DOM listeners but
     // loses API access, so a fresh instance tells older ones to stand down.
     const TAKEOVER_EVENT = 'ytbtw-instance-takeover';
+    const INSTANCE_ID = Math.random().toString(36).slice(2);
     let retired = false;
 
     const DEFAULT_SETTINGS = {
@@ -62,6 +63,8 @@
         twChatBatchMs: 0,
         twSmoothScrollMs: 0,
         twVolumeBoost: 1,
+        twWheelVolume: true,
+        twWheelOverExtensions: false,
         twHideReruns: false,
         twAltShading: false,
         twShowDeleted: false,
@@ -248,6 +251,14 @@
             '.channel-root__right-column { display: none !important; }');
         applyCss('ytbtw-ext-style', on && settings.twHideExtensions,
             '.extensions-video-overlay-size-container, .extensions-dock__layout, .extensions-notifications { display: none !important; }');
+        // An interactive extension overlay is an iframe over the whole video
+        // (verified live 2026-11-27: iframe.extension-view__iframe from
+        // supervisor.ext-twitch.tv, the size of the player). A wheel event
+        // over it goes into that frame and never reaches this page, so
+        // scroll volume cannot work there unless the mouse passes through
+        // the overlay. That also takes its clicks away, so it is opt-in.
+        applyCss('ytbtw-ext-passthrough', on && settings.twWheelVolume && settings.twWheelOverExtensions,
+            '.extensions-video-overlay-size-container iframe { pointer-events: none !important; }');
         applyQualityPin();
         // Mirror the anonymous-chat toggle into page localStorage so the
         // synchronous boot shim can read it on the NEXT page load.
@@ -880,7 +891,7 @@
                     (wantComp ? 'c' : '') + (wantShot ? 'p' : '') + 'g';
         if (existing && container.contains(existing) && existing.dataset.ytbtwKey === key) {
             const cb = existing.querySelector('.ytbtw-comp-btn');
-            if (cb) cb.classList.toggle('ytbtw-active', !!settings.twCompressorOn);
+            if (cb) cb.classList.toggle('ytbtw-active', compressorActive());
             return;
         }
         if (existing) existing.remove();
@@ -913,12 +924,12 @@
             compBtn.className = 'ytbtw-comp-btn';
             compBtn.textContent = '🎚 Comp';
             compBtn.title = 'Audio compressor — evens out quiet voices and loud game audio';
-            compBtn.classList.toggle('ytbtw-active', !!settings.twCompressorOn);
+            compBtn.classList.toggle('ytbtw-active', compressorActive());
             compBtn.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
                 const next = !settings.twCompressorOn;
-                setTwCompressor(next, true);
+                if (!setTwCompressor(next, true)) return;   // its notice says why
                 compBtn.classList.toggle('ytbtw-active', next);
                 toast(next ? 'Compressor on' : 'Compressor off', '');
             });
@@ -1580,10 +1591,59 @@
      * ------------------------------------------------------------------ */
     let boostCtx = null, boostGain = null, boostSource = null, boostVideo = null;
     let compNode = null;
+    // Scroll-over-player volume: the player the wheel listener is on, the
+    // pixels a touchpad has scrolled towards the next step, and its timers.
+    let wheelPlayer = null, wheelSum = 0, wheelSumAt = 0, wheelNoticeAt = 0;
+    let volOverlayTimer = null, boostSaveTimer = null;
 
     function playerVideo() {
         return document.querySelector('.video-player__container video') ||
                document.querySelector('video');
+    }
+
+    // A player's sound must go through one Web Audio graph only. Firefox does
+    // not refuse a second createMediaElementSource on the same element: both
+    // graphs get the full signal and the sound doubles. It also keeps the
+    // graph of an updated-away copy of this add-on playing, at the gain that
+    // copy last set and out of this copy's reach (both measured on Firefox
+    // 147, 2026-11-27, the second also after a forced GC). So a player that
+    // something else has routed is left alone. boostBlock() says who has it:
+    //   'stale'  an earlier copy of this add-on (its marker on the element);
+    //   'forte'  the Forte volume booster (its marker);
+    //   'other'  an AudioContext without a marker: another add-on, the site,
+    //            or a copy of this add-on from before 4.8.16, which set no
+    //            marker here. Firefox reports that as mozAudioCaptured; a
+    //            browser that refuses the second route instead lands in
+    //            boostRefused.
+    //   ''       nobody, or this instance.
+    // The marker is the one the YouTube side sets, which Forte looks for.
+    const boostRefused = new WeakSet();
+    const BOOST_SLIDER_TITLE = 'Volume boost: shown while volume is at 100%. Click the % to reset.';
+    const BOOST_BLOCK_TOAST = {
+        stale: ' needs a page reload: the add-on was updated.',
+        forte: ' is off here: Forte already handles this player\'s sound.',
+        other: ' is off here: something else already processes this player\'s sound.'
+    };
+    const BOOST_BLOCK_TITLE = {
+        stale: 'The add-on was updated while this page was open. Reload the page to use the volume boost again.',
+        forte: 'Forte already handles this player\'s sound, so this boost stays off. ' +
+               'Boost in Forte, or pause Forte on this site and reload the page.',
+        other: 'Another add-on, the site, or this add-on before an update already processes this ' +
+               'player\'s sound. Routing it twice would double the volume, so this boost stays off. ' +
+               'After an update, reloading the page brings it back.'
+    };
+
+    function boostBlock(v) {
+        if (!v) return '';
+        const mark = v.dataset.ytbBoostWired;
+        if (mark === INSTANCE_ID) return '';
+        if (mark) return 'stale';
+        if (v.dataset.forteWired !== undefined) return 'forte';
+        return v.mozAudioCaptured === true || boostRefused.has(v) ? 'other' : '';
+    }
+
+    function noticeBoostBlocked(block, what) {
+        toast(what + BOOST_BLOCK_TOAST[block], '');
     }
 
     // Audio compressor (FFZ-style leveller): evens out quiet talkers and
@@ -1608,12 +1668,30 @@
         }
     }
 
+    // On in the settings, and on a player this add-on can route.
+    function compressorActive() {
+        return !!settings.twCompressorOn && !boostBlock(playerVideo());
+    }
+
+    // Returns false when the player's sound belongs to something else and the
+    // compressor was therefore left off.
     function setTwCompressor(on, save) {
+        if (on) {
+            // Called from a click, so the ctx can run. The route itself has
+            // the last word: a browser may refuse it.
+            const v = playerVideo();
+            if (!boostBlock(v)) ensureBoostGraph();
+            const block = boostBlock(v);
+            if (block) {
+                noticeBoostBlocked(block, 'Compressor');
+                return false;
+            }
+        }
         settings.twCompressorOn = on;
         state.settings.twCompressorOn = on;
-        if (on) ensureBoostGraph();   // called from a click, so the ctx can run
         rewireBoostChain();
         if (save) persist();
+        return true;
     }
 
     function ensureBoostGraph() {
@@ -1623,10 +1701,14 @@
             if (boostCtx && boostCtx.state === 'suspended') boostCtx.resume().catch(() => {});
             return true;
         }
+        // Routed by something else, an earlier copy of this add-on included:
+        // a second route would play the sound twice.
+        if (boostBlock(v)) return false;
         try {
             if (!boostCtx) boostCtx = new AudioContext();
             if (boostSource) { try { boostSource.disconnect(); } catch (e) { /* ignore */ } }
             boostSource = boostCtx.createMediaElementSource(v);
+            v.dataset.ytbBoostWired = INSTANCE_ID;
             if (!boostGain) {
                 boostGain = boostCtx.createGain();
                 boostGain.connect(boostCtx.destination);
@@ -1636,7 +1718,10 @@
             if (boostCtx.state === 'suspended') boostCtx.resume().catch(() => {});
             return true;
         } catch (e) {
-            return false;   // element already claimed by another AudioContext
+            // InvalidStateError: the browser refuses a second source node for
+            // an element that already has one.
+            if (e && e.name === 'InvalidStateError') boostRefused.add(v);
+            return false;
         }
     }
 
@@ -1651,6 +1736,19 @@
 
     function setVolumeBoost(b, save) {
         b = Math.min(5, Math.max(1, b));
+        // Nothing to boost on a player something else has routed. The saved
+        // boost is kept for the players where it works. The route itself has
+        // the last word: a browser may refuse it with nothing on the element
+        // to say so beforehand.
+        if (b > 1) {
+            const v = playerVideo();
+            if (!boostBlock(v)) ensureBoostGraph();
+            const block = boostBlock(v);
+            if (block) {
+                noticeBoostBlocked(block, 'Volume boost');
+                return;
+            }
+        }
         settings.twVolumeBoost = b;
         state.settings.twVolumeBoost = b;
         applyVolumeBoost();
@@ -1658,23 +1756,37 @@
     }
 
     function updateBoostUI() {
+        if (retired) return;
         const wrap = document.getElementById('ytbtw-boost');
-        if (!wrap) return;
+        if (!wrap || wrap.dataset.ytbtwOwner !== INSTANCE_ID) return;
         const v = playerVideo();
+        // Routed by something else: the slider shows why it can't be used.
+        const block = boostBlock(v);
         const atMax = !!(v && v.volume >= 0.99 && !v.muted);
         // Native volume left 100%: boost turns off and the slider hides.
-        if (!atMax && (settings.twVolumeBoost || 1) > 1) setVolumeBoost(1, true);
+        if (!block && !atMax && (settings.twVolumeBoost || 1) > 1) setVolumeBoost(1, true);
         wrap.classList.toggle('ytbtw-hide', !atMax);
+        wrap.classList.toggle('ytbtw-blocked', !!block);
+        wrap.title = block ? BOOST_BLOCK_TITLE[block] : BOOST_SLIDER_TITLE;
         const input = wrap.querySelector('input');
         const label = wrap.querySelector('.ytbtw-boost-label');
-        const pct = Math.round((settings.twVolumeBoost || 1) * 100);
-        if (input && document.activeElement !== input) input.value = pct;
-        if (label) label.textContent = pct + '%';
+        const pct = block ? 100 : Math.round((settings.twVolumeBoost || 1) * 100);
+        if (input) {
+            input.disabled = !!block;
+            if (document.activeElement !== input) input.value = pct;
+        }
+        if (label) label.textContent = block ? (block === 'stale' ? 'reload' : 'off') : pct + '%';
         wrap.classList.toggle('ytbtw-boosting', pct > 100);
     }
 
     function ensureBoostSlider() {
         let existing = document.getElementById('ytbtw-boost');
+        // A slider built by an updated-away copy of this add-on has listeners
+        // bound to that copy: rebuild it as ours.
+        if (existing && existing.dataset.ytbtwOwner !== INSTANCE_ID) {
+            existing.remove();
+            existing = null;
+        }
         const volInput = document.querySelector('input[data-a-target="player-volume-slider"]');
         if (!settings.twEnabled || !volInput) {
             if (existing) existing.remove();
@@ -1687,7 +1799,8 @@
         if (!wrap) {
             wrap = document.createElement('div');
             wrap.id = 'ytbtw-boost';
-            wrap.title = 'Volume boost — shown while volume is at 100%. Click the % to reset.';
+            wrap.dataset.ytbtwOwner = INSTANCE_ID;
+            wrap.title = BOOST_SLIDER_TITLE;
             const input = document.createElement('input');
             input.type = 'range';
             input.min = '100';
@@ -1701,13 +1814,18 @@
                 e.stopPropagation();
                 const pct = parseInt(input.value, 10) || 100;
                 const v = playerVideo();
-                if (v) { if (v.muted) v.muted = false; v.volume = 1; }
+                if (v) setNativeVolume(v, 100);
                 setVolumeBoost(pct / 100, false);
                 updateBoostUI();
             });
             input.addEventListener('change', () => persist());
             label.addEventListener('click', (e) => {
                 e.stopPropagation();
+                const block = boostBlock(playerVideo());
+                if (block) {
+                    noticeBoostBlocked(block, 'Volume boost');
+                    return;
+                }
                 setVolumeBoost(1, true);
                 updateBoostUI();
             });
@@ -1716,10 +1834,161 @@
             anchor.insertAdjacentElement('afterend', wrap);
         }
         const v = playerVideo();
-        if (v && !v.dataset.ytbtwVolListener) {
-            v.dataset.ytbtwVolListener = '1';
+        if (v && v.dataset.ytbtwVolListener !== INSTANCE_ID) {
+            v.dataset.ytbtwVolListener = INSTANCE_ID;
             v.addEventListener('volumechange', updateBoostUI);
         }
+        updateBoostUI();
+    }
+
+    /* ---- scroll over the player for volume ---------------------------
+     * Twitch does nothing with the wheel over its player. It also does not
+     * notice a volume written to the <video> element: the sound changes,
+     * but its slider stays where it was, nothing is saved, and a reload
+     * brings the old level back. A change made through its own slider moves
+     * the slider, is saved (localStorage "volume") and unmutes a muted
+     * player (all verified live 2026-11-27, signed out). So the wheel and
+     * the boost slider set the volume through that slider, and write the
+     * element only when the player has none or did not take the change.
+     * ------------------------------------------------------------------ */
+    function volumeSlider() {
+        return document.querySelector('input[data-a-target="player-volume-slider"]');
+    }
+
+    // Twitch's volume as its slider shows it, 0-100. A muted player reads 0.
+    function nativeVolume(v) {
+        return v.muted ? 0 : Math.round(v.volume * 100);
+    }
+
+    function setNativeVolume(v, pct) {
+        const level = Math.min(100, Math.max(0, Math.round(pct))) / 100;
+        const at = value => Math.abs(value - level) < 0.006;
+        const slider = volumeSlider();
+        if (v.muted ? level === 0 : at(v.volume) && (!slider || at(parseFloat(slider.value)))) return;
+        if (slider) {
+            // A content script's write lands on the input's own setter, past
+            // the value tracker React keeps on the page's side, so React sees
+            // a new value when the event arrives and runs Twitch's handler.
+            try {
+                slider.value = String(level);
+                slider.dispatchEvent(new Event('input', { bubbles: true }));
+                slider.dispatchEvent(new Event('change', { bubbles: true }));
+            } catch (e) { /* the element below */ }
+        }
+        if (level > 0 && v.muted) v.muted = false;
+        if (!at(v.volume)) v.volume = level;
+    }
+
+    function showVolumeOverlay(player, text) {
+        let el = document.getElementById('ytbtw-vol-overlay');
+        if (el && (el.dataset.ytbtwOwner !== INSTANCE_ID || el.parentNode !== player)) {
+            el.remove();
+            el = null;
+        }
+        if (!el) {
+            el = document.createElement('div');
+            el.id = 'ytbtw-vol-overlay';
+            el.dataset.ytbtwOwner = INSTANCE_ID;
+            player.appendChild(el);
+        }
+        el.textContent = text;
+        el.classList.add('ytbtw-show');
+        clearTimeout(volOverlayTimer);
+        volOverlayTimer = setTimeout(() => el.classList.remove('ytbtw-show'), 900);
+    }
+
+    // The listener sits on the player, not the document: a non-passive wheel
+    // listener makes the browser wait for this script before every scroll it
+    // covers. Twitch keeps one player element across in-page navigation.
+    function ensureWheelListener() {
+        const v = !retired && settings.twEnabled && settings.twWheelVolume ? playerVideo() : null;
+        const player = v && v.closest ? v.closest('[data-a-target="video-player"]') : null;
+        if (player === wheelPlayer) return;
+        if (wheelPlayer) wheelPlayer.removeEventListener('wheel', onPlayerWheel, true);
+        wheelPlayer = player;
+        if (player) player.addEventListener('wheel', onPlayerWheel, { capture: true, passive: false });
+    }
+
+    // Only the player someone is watching. The featured stream on the front
+    // page tops a page people scroll, and the mini player floats over the
+    // page being browsed; Twitch names both on the player element (verified
+    // live 2026-11-27: data-a-player-type "frontpage" and "site_mini", and
+    // data-a-player-state "mini" on the mini player's frame).
+    function wheelVolumeApplies(player) {
+        const type = player.getAttribute('data-a-player-type');
+        return type !== 'frontpage' && type !== 'site_mini' && !player.closest(
+            '[data-a-player-state="mini"], [data-a-target="front-page-carousel"], .front-page-carousel');
+    }
+
+    // Menus, dialogs and this add-on's chat overlay sit inside the player and
+    // scroll by themselves.
+    function wheelBelongsToPanel(target, player) {
+        if (!target || !target.closest) return false;
+        const panel = target.closest(
+            '#ytbtw-chat-overlay, [data-a-target="player-settings-menu"], [role="dialog"], [role="menu"]');
+        if (panel && player.contains(panel)) return true;
+        for (let el = target; el && el !== player; el = el.parentElement) {
+            if (el.scrollHeight > el.clientHeight + 1) {
+                const overflow = getComputedStyle(el).overflowY;
+                if (overflow === 'auto' || overflow === 'scroll') return true;
+            }
+        }
+        return false;
+    }
+
+    // One step per wheel notch. A touchpad, and every wheel in Chromium,
+    // reports pixels in many small events: those add up to a step.
+    function wheelSteps(e) {
+        if (e.deltaMode) return e.deltaY < 0 ? 1 : -1;
+        const now = Date.now();
+        if (now - wheelSumAt > 400 || (wheelSum < 0) !== (e.deltaY < 0)) wheelSum = 0;
+        wheelSumAt = now;
+        wheelSum += e.deltaY;
+        if (Math.abs(wheelSum) < 50) return 0;
+        const step = wheelSum < 0 ? 1 : -1;
+        wheelSum = 0;
+        return step;
+    }
+
+    // Scroll over the player to change volume: Twitch's own up to 100%, the
+    // boost from there to 500%.
+    function onPlayerWheel(e) {
+        if (retired || !e.deltaY || e.ctrlKey) return;
+        if (!settings.twEnabled || !settings.twWheelVolume) return;
+        const player = wheelPlayer;
+        const v = playerVideo();
+        if (!player || !v || !player.contains(v) || !wheelVolumeApplies(player)) return;
+        if (wheelBelongsToPanel(e.target, player)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const step = wheelSteps(e);
+        if (!step) return;
+        // On a player something else has routed the wheel stops at 100%, and
+        // the saved boost is left as it is.
+        const block = boostBlock(v);
+        const savedBoost = settings.twVolumeBoost || 1;
+        const boosting = !block && savedBoost > 1 && !v.muted && v.volume >= 0.99;
+        const cur = boosting ? Math.round(savedBoost * 100) : nativeVolume(v);
+        const next = Math.min(block ? 100 : 500, Math.max(0, cur + step * 5));
+        if (block && cur >= 100 && step > 0 && Date.now() - wheelNoticeAt > 4000) {
+            wheelNoticeAt = Date.now();     // the wheel fires in bursts: say it once
+            noticeBoostBlocked(block, 'Volume boost');
+        }
+        if (next <= 100) {
+            if (boosting) setVolumeBoost(1, false);
+            setNativeVolume(v, next);
+        } else {
+            setNativeVolume(v, 100);
+            setVolumeBoost(next / 100, false);
+        }
+        const boost = settings.twVolumeBoost || 1;
+        if (boost !== savedBoost) {
+            clearTimeout(boostSaveTimer);
+            boostSaveTimer = setTimeout(() => { if (!retired) persist(); }, 500);
+        }
+        // What was reached, not what was asked for: the route can be refused.
+        const shown = boost > 1 && !boostBlock(v) ? Math.round(boost * 100) : nativeVolume(v);
+        showVolumeOverlay(player, (shown ? '🔊 ' : '🔇 ') + shown + '%');
         updateBoostUI();
     }
 
@@ -2320,6 +2589,7 @@
             ensureChatEngine();
             ensureClipDownload();
             ensureEmotePicker();
+            ensureWheelListener();
             ensureUptime();
             hidePreview();
             return;
@@ -2334,6 +2604,7 @@
             ensureClipDownload();
             ensureEmotePicker();
             ensureBoostSlider();
+            ensureWheelListener();
             ensureUptime();
             maybeFetchEmotes();
         }
@@ -2472,6 +2743,11 @@
         exitCinema();
         hidePreview();
         closeEmotePanel();
+        ensureWheelListener();          // retired by now: takes the listener off
+        clearTimeout(volOverlayTimer);
+        clearTimeout(boostSaveTimer);
+        const volOverlay = document.getElementById('ytbtw-vol-overlay');
+        if (volOverlay && volOverlay.dataset.ytbtwOwner === INSTANCE_ID) volOverlay.remove();
         clearTimeout(toastTimer);
         clearTimeout(claimWatchTimer);
         claimWatchTimer = null;

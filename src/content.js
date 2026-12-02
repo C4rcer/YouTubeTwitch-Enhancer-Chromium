@@ -4116,10 +4116,56 @@
      *     The graph is ONLY built once boost is turned up, and only from a
      *     user gesture — so default users keep untouched native audio, and we
      *     never route the element through a suspended context (which would mute
-     *     it). createMediaElementSource can run once per element; YouTube reuses
-     *     one <video>, so the graph persists across navigations.
+     *     it). YouTube reuses one <video>, so the graph persists across
+     *     navigations.
      * ================================================================== */
     let audioCtx = null, boostGain = null, boostSrc = null, compNode = null;
+
+    // A player's sound must go through one Web Audio graph only. Firefox does
+    // not refuse a second createMediaElementSource on the same element: both
+    // graphs get the full signal and the sound doubles. It also keeps the
+    // graph of an updated-away copy of this add-on playing, at the gain that
+    // copy last set and out of this copy's reach (both measured on Firefox
+    // 147, 2026-11-27, the second also after a forced GC). So a player that
+    // something else has routed is left alone. boostBlock() says who has it:
+    //   'stale'  an earlier copy of this add-on (its marker on the element);
+    //   'forte'  the Forte volume booster (its marker);
+    //   'other'  an AudioContext without a marker: another add-on or the
+    //            site. Firefox reports that as mozAudioCaptured; a browser
+    //            that refuses the second route instead lands in boostRefused.
+    //   ''       nobody, or this instance.
+    const boostRefused = new WeakSet();
+    const BOOST_SLIDER_TITLE = 'Volume boost: shown while volume is at 100%. Click the % to reset.';
+    const BOOST_BLOCK_TOAST = {
+        stale: ' needs a page reload: the add-on was updated.',
+        forte: ' is off here: Forte already handles this player\'s sound.',
+        other: ' is off here: something else already processes this player\'s sound.'
+    };
+    const BOOST_BLOCK_TITLE = {
+        stale: 'The add-on was updated while this page was open. Reload the page to use the volume boost again.',
+        forte: 'Forte already handles this player\'s sound, so this boost stays off. ' +
+               'Boost in Forte, or pause Forte on this site and reload the page.',
+        other: 'Another add-on or the site already processes this player\'s sound. ' +
+               'Routing it twice would double the volume, so this boost stays off.'
+    };
+
+    function boostBlock(v) {
+        if (!v) return '';
+        const mark = v.dataset.ytbBoostWired;
+        if (mark === INSTANCE_ID) return '';
+        if (mark) return 'stale';
+        if (v.dataset.forteWired !== undefined) return 'forte';
+        return v.mozAudioCaptured === true || boostRefused.has(v) ? 'other' : '';
+    }
+
+    // The wheel fires in bursts: say it once.
+    let boostNoticeAt = 0;
+    function noticeBoostBlocked(block, what) {
+        const now = Date.now();
+        if (now - boostNoticeAt < 4000) return;
+        boostNoticeAt = now;
+        toast(what + BOOST_BLOCK_TOAST[block]);
+    }
 
     // Audio compressor (FFZ-style leveller): evens out quiet dialogue and
     // loud passages. Sits between the media source and the boost gain.
@@ -4146,9 +4192,10 @@
     function ensureBoostGraph() {
         const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
         if (!v) return false;
-        // Only trust a wired flag WE set: a flag from a previous (updated-away)
-        // instance means the graph belongs to a dead sandbox — try to re-wire.
         if (v.dataset.ytbBoostWired === INSTANCE_ID) return !!boostGain;
+        // Routed by something else, an earlier copy of this add-on included:
+        // a second route would play the sound twice.
+        if (boostBlock(v)) return false;
         try {
             const AC = window.AudioContext || window.webkitAudioContext;
             if (!AC) return false;
@@ -4160,9 +4207,10 @@
             v.dataset.ytbBoostWired = INSTANCE_ID;
             return true;
         } catch (e) {
-            // Typically: the element is still claimed by a dead instance's
-            // AudioContext after an in-place update. A page reload fixes it.
-            console.warn('[YT Blocker] volume boost unavailable (reload the page if the addon just updated):', e);
+            // InvalidStateError: the browser refuses a second source node for
+            // an element that already has one.
+            if (e && e.name === 'InvalidStateError') boostRefused.add(v);
+            console.warn('[YT Blocker] volume boost unavailable:', e);
             return false;
         }
     }
@@ -4178,10 +4226,22 @@
     let boostSaveTimer = null;
     function setVolumeBoost(mult) {
         mult = Math.min(5, Math.max(1, mult));
+        // Nothing to boost on a player something else has routed. The saved
+        // boost is kept for the players where it works. The route itself has
+        // the last word: a browser may refuse it with nothing on the element
+        // to say so beforehand.
+        if (mult > 1) {
+            const v = playerVideo();
+            if (!boostBlock(v)) ensureBoostGraph();
+            const block = boostBlock(v);
+            if (block) {
+                noticeBoostBlocked(block, 'Volume boost');
+                return;
+            }
+        }
         state.settings.volumeBoost = mult;
         settings.volumeBoost = mult;
         profileVolumeBoost = null;   // a manual change replaces the profile's
-        if (mult > 1) ensureBoostGraph();
         applyVolumeBoost();
         // Debounce persistence — wheel scrolling fires many times.
         clearTimeout(boostSaveTimer);
@@ -4224,12 +4284,17 @@
         if (!v) return;
         e.preventDefault();
         e.stopPropagation();
-        const cur = Math.round((settings.volumeBoost > 1) ? settings.volumeBoost * 100 : (v.muted ? 0 : nativeVolume(v)));
+        // On a player something else has routed the wheel stops at 100%, and
+        // the saved boost is left as it is.
+        const block = boostBlock(v);
+        const boosting = !block && settings.volumeBoost > 1;
+        const cur = Math.round(boosting ? settings.volumeBoost * 100 : (v.muted ? 0 : nativeVolume(v)));
         let next = cur + (e.deltaY < 0 ? 5 : -5);
-        next = Math.min(500, Math.max(0, Math.round(next)));
+        next = Math.min(block ? 100 : 500, Math.max(0, Math.round(next)));
+        if (block && cur >= 100 && e.deltaY < 0) noticeBoostBlocked(block, 'Volume boost');
         if (next <= 100) {
             setNativeVolume(v, next);
-            setVolumeBoost(1);
+            if (!block) setVolumeBoost(1);
         } else {
             setNativeVolume(v, 100);
             setVolumeBoost(next / 100);
@@ -4325,7 +4390,9 @@
         const wrap = document.getElementById('ytb-boost-slider');
         if (!wrap || wrap.dataset.ytbOwner !== INSTANCE_ID) return;
         const v = playerVideo();
-        const boosting = (settings.volumeBoost || 1) > 1;
+        // Routed by something else: the slider shows why it can't be used.
+        const block = boostBlock(v);
+        const boosting = !block && (settings.volumeBoost || 1) > 1;
         // While a boost is active YouTube's slider is pinned to 100% and the
         // gain rides on top. Native volume can still fall below 100% two ways:
         //   - the user deliberately drags YouTube's own slider down (or hits the
@@ -4344,11 +4411,16 @@
         }
         const atMax = nativeAtMax(playerVideo());
         wrap.classList.toggle('ytb-hide', !atMax);
+        wrap.classList.toggle('ytb-blocked', !!block);
+        wrap.title = block ? BOOST_BLOCK_TITLE[block] : BOOST_SLIDER_TITLE;
         const input = wrap.querySelector('input');
         const label = wrap.querySelector('.ytb-bs-label');
-        const pct = Math.round((settings.volumeBoost || 1) * 100);
-        if (input && document.activeElement !== input) input.value = pct;
-        if (label) label.textContent = pct + '%';
+        const pct = block ? 100 : Math.round((settings.volumeBoost || 1) * 100);
+        if (input) {
+            input.disabled = !!block;
+            if (document.activeElement !== input) input.value = pct;
+        }
+        if (label) label.textContent = block ? (block === 'stale' ? 'reload' : 'off') : pct + '%';
         wrap.classList.toggle('ytb-boosting', pct > 100);
     }
 
@@ -4372,7 +4444,7 @@
             wrap = document.createElement('div');
             wrap.id = 'ytb-boost-slider';
             wrap.dataset.ytbOwner = INSTANCE_ID;
-            wrap.title = 'Volume boost — shown while volume is at 100%. Click the % to reset.';
+            wrap.title = BOOST_SLIDER_TITLE;
             const input = document.createElement('input');
             input.type = 'range';
             input.min = '100';
@@ -4392,6 +4464,11 @@
             });
             label.addEventListener('click', (e) => {
                 e.stopPropagation();
+                const block = boostBlock(playerVideo());
+                if (block) {
+                    noticeBoostBlocked(block, 'Volume boost');
+                    return;
+                }
                 setVolumeBoost(1);
                 updateBoostUI();
             });
@@ -4432,7 +4509,7 @@
         settings.volumeBoost = Math.min(5, Math.max(1, boost));
         profileVolumeBoost = profileBoost == null ? null : settings.volumeBoost;
         const video = playerVideo();
-        if (video && settings.volumeBoost > 1) {
+        if (video && settings.volumeBoost > 1 && !boostBlock(video)) {
             setNativeVolume(video, 100);
             ensureBoostGraph();
         }
@@ -4763,7 +4840,8 @@
         if (next && !ensureBoostGraph()) {
             settings.ytCompressorOn = false;
             state.settings.ytCompressorOn = false;
-            toast('Compressor unavailable — reload the page if the addon just updated.');
+            const block = boostBlock(playerVideo());
+            toast(block ? 'Compressor' + BOOST_BLOCK_TOAST[block] : 'Compressor unavailable on this player.');
             return;
         }
         rewireBoostChain();
@@ -4855,7 +4933,7 @@
         // it's the entry point for creating segments where none exist yet.
         const sbBtn = ensurePlayerButton('ytb-sb-btn', settings.sbEnabled,
             'SponsorBlock — create a segment or vote on this video\'s segments', 'sb', onSbBtnClick);
-        if (comp) comp.classList.toggle('ytb-on', !!settings.ytCompressorOn);
+        if (comp) comp.classList.toggle('ytb-on', !!settings.ytCompressorOn && !boostBlock(playerVideo()));
         if (loop) loop.classList.toggle('ytb-on', loopState.mode !== 0);
         if (sbBtn) {
             // Green shield when this video has community segments (the cue

@@ -241,6 +241,13 @@ class MiniNode {
         return old;
     }
     remove() { detach(this); }
+    append(...nodes) {
+        for (const node of nodes) this.appendChild(typeof node === 'object' ? node : new MiniText(node));
+    }
+    replaceChildren(...nodes) {
+        for (const child of this.childNodes.slice()) this.removeChild(child);
+        this.append(...nodes);
+    }
 }
 
 class MiniText extends MiniNode {
@@ -368,6 +375,17 @@ class MiniElement extends MiniNode {
             return false;
         });
         return hit;
+    }
+    insertAdjacentElement(position, element) {
+        const parent = this.parentNode;
+        if (position === 'afterend' && parent) {
+            parent.insertBefore(element, parent.childNodes[parent.childNodes.indexOf(this) + 1] || null);
+        }
+        else if (position === 'beforebegin' && parent) parent.insertBefore(element, this);
+        else if (position === 'afterbegin') this.insertBefore(element, this.firstChild);
+        else if (position === 'beforeend') this.appendChild(element);
+        else return null;
+        return element;
     }
     click() { this.clicks++; }
     getClientRects() { return this.rendered ? [{ width: 1, height: 1 }] : []; }

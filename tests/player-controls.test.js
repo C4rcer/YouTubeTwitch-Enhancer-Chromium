@@ -22,7 +22,7 @@ function fakeClassList() {
     };
 }
 
-function buildHarness(data) {
+function buildHarness(data, options = {}) {
     const listeners = new Map();
     const owners = [];   // { owner, type, handler } for every live listener
     const elementsById = new Map();
@@ -126,6 +126,7 @@ function buildHarness(data) {
         },
         querySelector(selector) {
             if (selector === 'video') return video;
+            if (options.query) return options.query(selector, { player, video }) || null;
             return null;
         },
         getElementById(id) {
@@ -186,15 +187,28 @@ function buildHarness(data) {
         }
     }
 
+    class Event {
+        constructor(type, init) {
+            this.type = type;
+            this.bubbles = !!(init && init.bubbles);
+        }
+    }
+
     const context = {
         console,
         document,
         browser,
         chrome: browser,
         CustomEvent,
+        Event,
         URL,
         URLSearchParams,
-        location: {
+        location: options.twitch ? {
+            hostname: 'www.twitch.tv',
+            pathname: '/somechannel',
+            search: '',
+            href: 'https://www.twitch.tv/somechannel'
+        } : {
             hostname: 'www.youtube.com',
             pathname: '/watch',
             search: '?v=abc123',
@@ -327,6 +341,71 @@ test('Chromium volume shortcuts ask the MAIN world for the player volume', async
     assert.equal(volume, 95);
     assert.equal(harness.video.volume, 0.497, 'the element is left to the player');
     assert.equal(harness.document.getElementById('ytb-input-osd').textContent, 'Volume 95%');
+});
+
+// Twitch's volume slider as a stand-in for Twitch: an input event on it sets
+// the element's volume and unmutes, as Twitch's own handler does (seen live
+// 2026-11-27). Without it only the element changes, and Twitch's slider and
+// its saved level stay behind.
+function twitchHarness(start) {
+    const sliderEvents = [];
+    const slider = {
+        value: String(start.muted ? 0 : start.volume),
+        dispatchEvent(event) {
+            sliderEvents.push(event.type + ':' + this.value);
+            if (event.type === 'input') {
+                harness.video.volume = parseFloat(this.value);
+                if (harness.video.volume > 0) harness.video.muted = false;
+            }
+            return true;
+        }
+    };
+    const harness = buildHarness({
+        settings: { twEnabled: true },
+        inputBindings: {
+            twitch: {
+                enabled: true, keyboard: {}, mouse: {},
+                wheel: { volumeUp: 'WheelUp', volumeDown: 'WheelDown' }
+            }
+        }
+    }, {
+        twitch: true,
+        query: (selector, page) =>
+            selector === 'input[data-a-target="player-volume-slider"]' ? (start.slider === false ? null : slider)
+                : selector.includes('[data-a-target="video-player"]') ? page.player : null
+    });
+    Object.assign(harness.video, { volume: start.volume, muted: !!start.muted });
+    return { harness, slider, sliderEvents };
+}
+
+test("Twitch volume shortcuts go through Twitch's own slider, so it follows and the level is saved", async () => {
+    const { harness, sliderEvents } = twitchHarness({ volume: 0.5 });
+    await settle();
+
+    const up = harness.fire('wheel', { deltaY: -1 });
+    assert.equal(up.prevented, true);
+    assert.deepEqual(sliderEvents, ['input:0.55', 'change:0.55']);
+    assert.equal(harness.video.volume, 0.55);
+    assert.equal(harness.document.getElementById('ytb-input-osd').textContent, 'Volume 55%');
+
+    harness.fire('wheel', { deltaY: 1 });
+    harness.fire('wheel', { deltaY: 1 });
+    assert.equal(harness.video.volume, 0.45);
+    assert.equal(sliderEvents[sliderEvents.length - 1], 'change:0.45');
+});
+
+test('a Twitch volume shortcut unmutes through Twitch, and still works without its slider', async () => {
+    const muted = twitchHarness({ volume: 0, muted: true });
+    await settle();
+    muted.harness.fire('wheel', { deltaY: -1 });
+    assert.deepEqual(muted.sliderEvents, ['input:0.05', 'change:0.05']);
+    assert.equal(muted.harness.video.muted, false);
+    assert.equal(muted.harness.video.volume, 0.05);
+
+    const bare = twitchHarness({ volume: 0.5, slider: false });
+    await settle();
+    bare.harness.fire('wheel', { deltaY: -1 });
+    assert.equal(bare.harness.video.volume, 0.55);
 });
 
 test('configured shortcuts are ignored in editable targets', async () => {

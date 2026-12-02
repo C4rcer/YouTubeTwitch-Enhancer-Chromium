@@ -16,6 +16,7 @@ function loadTwitch(options = {}) {
     const document = createDocument(...(options.body || []));
     document.hidden = options.hidden !== false;
     const sent = [];
+    const saved = [];
     const clock = { now: 1700000000000 };
     const timers = new Map();
     let timerId = 0;
@@ -47,7 +48,7 @@ function loadTwitch(options = {}) {
                 getURL: p => 'moz-extension://test/' + p
             },
             storage: {
-                local: { get: async () => ({}), set: async () => {} },
+                local: { get: async () => ({}), set: async items => { saved.push(items); } },
                 onChanged: { addListener() {}, removeListener() {} }
             }
         },
@@ -55,6 +56,11 @@ function loadTwitch(options = {}) {
         CustomEvent: class CustomEvent {
             constructor(type, init) { this.type = type; this.detail = init && init.detail; }
         },
+        Event: class Event {
+            constructor(type, init) { this.type = type; this.bubbles = !!(init && init.bubbles); }
+        },
+        // Only what the wheel handler asks of it.
+        getComputedStyle: element => ({ overflowY: element.overflowY || 'visible' }),
         MutationObserver: class MutationObserver { observe() {} disconnect() {} },
         Date: class FakeDate extends Date {
             static now() { return clock.now; }
@@ -74,6 +80,7 @@ function loadTwitch(options = {}) {
     };
     context.window = context;
     context.self = context;
+    if (options.AudioContext) context.AudioContext = options.AudioContext;
 
     let source = fs.readFileSync(TWITCH_PATH, 'utf8');
     const hook = `
@@ -84,6 +91,18 @@ function loadTwitch(options = {}) {
         autoClaim,
         maybeFetchEmotes,
         categoryFromTarget,
+        ensureBoostGraph,
+        setVolumeBoost,
+        updateBoostUI,
+        setTwCompressor,
+        ensureWheelListener,
+        onPlayerWheel,
+        retire: retireInstance,
+        // What a settings change from storage does.
+        applySettings(input) { state.settings = Object.assign({}, DEFAULT_SETTINGS, input); rebuildDerived(); },
+        getSettings() { return settings; },
+        // 4.8.15 and earlier had no instance id here.
+        instanceId: typeof INSTANCE_ID === 'undefined' ? '' : INSTANCE_ID,
         configure(input) { settings = Object.assign({}, DEFAULT_SETTINGS, input); },
         // What init() does for a tab opened at #ytbtw-autoclaim.
         armInventoryClose() { inventoryArmedAt = Date.now(); },
@@ -110,7 +129,7 @@ function loadTwitch(options = {}) {
         clock.now = until;
     }
 
-    return Object.assign(context.__YTBTW_TEST__, { document, sent, advance });
+    return Object.assign(context.__YTBTW_TEST__, { document, sent, saved, advance });
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -403,4 +422,415 @@ test('a hung emote provider holds back neither the others nor the round', async 
     assert.equal(tw.emoteRound().inFlight, false,
         'the timeout ends the round instead of waiting on FFZ forever');
     assert.equal(tw.emoteRound().loaded, true);
+});
+
+// Web Audio stand-in that records which elements were routed through it.
+function fakeAudio() {
+    const routed = [];
+    const gains = [];
+    const node = () => ({ connect() {}, disconnect() {} });
+    const param = () => ({ value: 0 });
+    class AudioContext {
+        constructor() { this.state = 'running'; this.destination = node(); }
+        createMediaElementSource(element) {
+            routed.push(element);
+            // What a browser does that allows one source node per element.
+            if (element.sourceTaken) throw Object.assign(new Error('already connected'), { name: 'InvalidStateError' });
+            return node();
+        }
+        createGain() {
+            const gain = Object.assign(node(), { gain: { value: 1 } });
+            gains.push(gain);
+            return gain;
+        }
+        createDynamicsCompressor() {
+            return Object.assign(node(), {
+                threshold: param(), knee: param(), ratio: param(), attack: param(), release: param()
+            });
+        }
+        resume() { return Promise.resolve(); }
+    }
+    return { AudioContext, routed, gains };
+}
+
+// A channel page at full volume, with the boost slider already in the player.
+function boostPage(mark, saved) {
+    const video = Object.assign(h('video', mark.attrs || {}), { volume: 1, muted: false }, mark.props);
+    const input = h('input', { type: 'range' });
+    const label = h('span', { class: 'ytbtw-boost-label' });
+    const wrap = h('div', { id: 'ytbtw-boost' }, input, label);
+    const audio = fakeAudio();
+    const tw = loadTwitch({
+        pathname: '/somechannel',
+        body: [h('div', { class: 'video-player__container' }, video), wrap],
+        AudioContext: audio.AudioContext
+    });
+    tw.configure(saved || {});
+    wrap.dataset.ytbtwOwner = tw.instanceId;
+    const toast = () => {
+        const el = tw.document.getElementById('ytbtw-toast');
+        return el ? el.textContent : '';
+    };
+    return { tw, video, wrap, input, label, toast, routed: audio.routed, gains: audio.gains };
+}
+
+// Firefox routes an element a second time without complaint, and both graphs
+// then play it in full (measured on Firefox 147, 2026-11-27). The cases are
+// what the element looks like once something else has it.
+const ROUTED_ELSEWHERE = [
+    ['another add-on, the site or a copy from before 4.8.16', { props: { mozAudioCaptured: true } },
+        'something else already processes', 'off'],
+    ['Forte', { props: { mozAudioCaptured: true }, attrs: { 'data-forte-wired': 'k3x9' } },
+        'Forte already handles', 'off'],
+    ['an updated-away copy of this add-on',
+        { props: { mozAudioCaptured: true }, attrs: { 'data-ytb-boost-wired': 'previous-copy' } },
+        'needs a page reload', 'reload']
+];
+
+test('the Twitch volume boost routes a free player once and marks it', () => {
+    const page = boostPage({});
+    page.tw.setVolumeBoost(2, false);
+    page.tw.setVolumeBoost(2.5, false);
+    assert.equal(page.routed.length, 1);
+    assert.equal(page.gains[0].gain.value, 2.5);
+    assert.ok(page.video.dataset.ytbBoostWired, 'the marker Forte looks for, as on YouTube');
+    assert.equal(page.video.dataset.ytbBoostWired, page.tw.instanceId);
+    assert.equal(page.toast(), '');
+
+    page.tw.updateBoostUI();
+    assert.equal(page.wrap.classList.contains('ytbtw-blocked'), false);
+    assert.equal(page.input.disabled, false);
+    assert.equal(page.label.textContent, '250%');
+});
+
+for (const [who, mark, says, shows] of ROUTED_ELSEWHERE) {
+    test('the Twitch volume boost leaves a player alone that ' + who + ' already routed', () => {
+        const page = boostPage(mark);
+
+        page.tw.setVolumeBoost(2, false);
+        assert.equal(page.routed.length, 0, 'a second route would play the sound twice');
+        assert.equal(page.tw.getSettings().twVolumeBoost, 1, 'nothing is boosted');
+        assert.ok(page.toast().startsWith('Volume boost ') && page.toast().includes(says), page.toast());
+
+        assert.equal(page.tw.setTwCompressor(true, false), false, 'the compressor needs the same route');
+        assert.equal(page.routed.length, 0);
+        assert.equal(page.tw.getSettings().twCompressorOn, false);
+        assert.ok(page.toast().startsWith('Compressor ') && page.toast().includes(says), page.toast());
+
+        page.tw.updateBoostUI();
+        assert.equal(page.wrap.classList.contains('ytbtw-blocked'), true);
+        assert.equal(page.input.disabled, true);
+        assert.equal(page.label.textContent, shows);
+        assert.ok(page.wrap.title.length > 40 && !/shown while volume/.test(page.wrap.title), page.wrap.title);
+    });
+}
+
+test('a browser that refuses the second route on Twitch is asked once, and nothing is boosted', () => {
+    const page = boostPage({ props: { sourceTaken: true } });
+
+    page.tw.setVolumeBoost(2, false);
+    assert.equal(page.routed.length, 1, 'nothing on the element told beforehand');
+    assert.equal(page.tw.getSettings().twVolumeBoost, 1);
+    assert.ok(page.toast().includes('something else already processes'), page.toast());
+
+    assert.equal(page.tw.setTwCompressor(true, false), false);
+    page.tw.setVolumeBoost(2, false);
+    assert.equal(page.tw.ensureBoostGraph(), false);
+    assert.equal(page.routed.length, 1, 'not tried again');
+    assert.equal(page.tw.getSettings().twCompressorOn, false);
+
+    page.tw.updateBoostUI();
+    assert.equal(page.input.disabled, true);
+    assert.equal(page.label.textContent, 'off');
+});
+
+test('a saved Twitch boost stays saved on a player it cannot be used on', () => {
+    const page = boostPage({ props: { mozAudioCaptured: true } }, { twVolumeBoost: 2, twCompressorOn: true });
+
+    assert.equal(page.tw.ensureBoostGraph(), false, 'the first click does not route it either');
+    page.tw.updateBoostUI();
+    assert.equal(page.routed.length, 0);
+    assert.equal(page.label.textContent, 'off');
+    assert.equal(page.wrap.classList.contains('ytbtw-boosting'), false, 'not shown as boosting at 200%');
+    assert.equal(page.tw.getSettings().twVolumeBoost, 2, 'kept for the players where it works');
+
+    // Twitch swapped in a new, free video element: the saved boost applies again.
+    page.video.mozAudioCaptured = false;
+    page.tw.updateBoostUI();
+    assert.equal(page.input.disabled, false);
+    assert.equal(page.label.textContent, '200%');
+    assert.equal(page.tw.ensureBoostGraph(), true);
+    assert.equal(page.routed.length, 1);
+});
+
+// A channel page as Twitch builds it (seen live 2026-11-27): the player element
+// with its type, inside the frame that turns into the mini player, and the
+// volume slider in the controls. The slider stands in for Twitch: an input
+// event on it sets the element's volume and unmutes, as Twitch's handler does.
+function wheelPage(options = {}) {
+    const video = Object.assign(h('video'),
+        { volume: options.volume === undefined ? 0.5 : options.volume, muted: !!options.muted }, options.videoProps);
+    const slider = h('input', { type: 'range', 'data-a-target': 'player-volume-slider' });
+    slider.value = String(video.muted ? 0 : video.volume);
+    const sliderEvents = [];
+    slider.dispatchEvent = event => {
+        sliderEvents.push(event.type + ':' + slider.value);
+        if (event.type === 'input' && options.twitchListens !== false) {
+            video.volume = parseFloat(slider.value);
+            if (video.volume > 0) video.muted = false;
+        }
+        return true;
+    };
+    const surface = h('div', { class: 'video-player__overlay' });
+    const menu = h('div', { role: 'menu' }, h('button', {}, '1080p60'));
+    const chatOverlay = h('section', { id: 'ytbtw-chat-overlay' }, h('div', { class: 'chat-line' }, 'hello'));
+    const scroller = Object.assign(h('div', { class: 'panel' }, h('p', {}, 'long text')),
+        { scrollHeight: 400, clientHeight: 120, overflowY: 'auto' });
+    const player = h('div', {
+        class: 'video-player', 'data-a-target': 'video-player', 'data-a-player-type': options.type || 'site'
+    }, h('div', { class: 'video-player__container' }, video), surface, menu, chatOverlay, scroller,
+    options.slider === false ? null : h('div', { class: 'player-controls' }, h('div', {}, slider)));
+    const frame = h('div', { class: 'persistent-player', 'data-a-player-state': options.state || '' }, player);
+    const audio = fakeAudio();
+    const tw = loadTwitch({ pathname: '/somechannel', body: [frame], AudioContext: audio.AudioContext });
+    tw.configure(options.saved || {});
+    tw.ensureWheelListener();
+    // One notch of a mouse wheel in Firefox: three lines.
+    const wheel = (direction, more) => {
+        const event = Object.assign({
+            deltaY: direction === 'up' ? -3 : 3, deltaMode: 1, ctrlKey: false, target: surface,
+            prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {}
+        }, more);
+        tw.onPlayerWheel(event);
+        return event;
+    };
+    const shown = () => {
+        const el = tw.document.getElementById('ytbtw-vol-overlay');
+        return el ? el.textContent : '';
+    };
+    const toast = () => {
+        const el = tw.document.getElementById('ytbtw-toast');
+        return el ? el.textContent : '';
+    };
+    return {
+        tw, video, slider, sliderEvents, player, surface, menu, chatOverlay, scroller, wheel, shown, toast,
+        routed: audio.routed, gains: audio.gains
+    };
+}
+
+test('a wheel step over the Twitch player moves Twitch\'s own volume slider', () => {
+    const page = wheelPage({ volume: 0.5 });
+
+    const up = page.wheel('up');
+    assert.equal(up.prevented, true, 'the page does not scroll as well');
+    assert.deepEqual(page.sliderEvents, ['input:0.55', 'change:0.55'], 'through the slider, so Twitch shows and saves it');
+    assert.equal(page.video.volume, 0.55);
+    assert.equal(page.shown(), '🔊 55%');
+    assert.equal(page.player.querySelector('#ytbtw-vol-overlay').dataset.ytbtwOwner, page.tw.instanceId);
+
+    page.wheel('down');
+    page.wheel('down');
+    assert.equal(page.video.volume, 0.45);
+    assert.equal(page.shown(), '🔊 45%');
+    assert.equal(page.routed.length, 0, 'below 100% the sound is never routed');
+    assert.equal(page.tw.saved.length, 0, 'Twitch keeps its own volume');
+});
+
+test('the wheel carries on past 100% into the boost, and back down through it', async () => {
+    const page = wheelPage({ volume: 0.95 });
+
+    page.wheel('up');
+    assert.equal(page.video.volume, 1);
+    assert.equal(page.tw.getSettings().twVolumeBoost, 1);
+    page.sliderEvents.length = 0;
+
+    page.wheel('up');
+    page.wheel('up');
+    assert.equal(page.tw.getSettings().twVolumeBoost, 1.1);
+    assert.equal(page.routed.length, 1);
+    assert.equal(page.gains[0].gain.value, 1.1);
+    assert.deepEqual(page.sliderEvents, [], 'Twitch\'s slider stays at its 100%');
+    assert.equal(page.shown(), '🔊 110%');
+
+    // A burst of steps is saved once, when it has stopped.
+    assert.equal(page.tw.saved.length, 0);
+    page.tw.advance(600);
+    await flush();
+    assert.equal(page.tw.saved.length, 1);
+    assert.equal(page.tw.saved[0].data.settings.twVolumeBoost, 1.1);
+
+    page.wheel('down');
+    page.wheel('down');
+    assert.equal(page.tw.getSettings().twVolumeBoost, 1);
+    assert.equal(page.gains[0].gain.value, 1);
+    assert.equal(page.video.volume, 1);
+    assert.equal(page.shown(), '🔊 100%');
+
+    page.wheel('down');
+    assert.equal(page.video.volume, 0.95);
+    assert.deepEqual(page.sliderEvents, ['input:0.95', 'change:0.95']);
+});
+
+test('the wheel unmutes a muted Twitch player through Twitch, and can turn it down to nothing', () => {
+    const page = wheelPage({ volume: 0, muted: true });
+
+    page.wheel('down');
+    assert.deepEqual(page.sliderEvents, [], 'already silent');
+    assert.equal(page.shown(), '🔇 0%');
+
+    page.wheel('up');
+    assert.deepEqual(page.sliderEvents, ['input:0.05', 'change:0.05']);
+    assert.equal(page.video.muted, false);
+    assert.equal(page.video.volume, 0.05);
+    assert.equal(page.shown(), '🔊 5%');
+
+    page.wheel('down');
+    assert.equal(page.video.volume, 0);
+    assert.equal(page.shown(), '🔇 0%');
+});
+
+test('the wheel falls back to the element when Twitch has no slider or does not react to it', () => {
+    const bare = wheelPage({ volume: 0.5, slider: false });
+    assert.equal(bare.wheel('up').prevented, true);
+    assert.equal(bare.video.volume, 0.55);
+
+    const deaf = wheelPage({ volume: 0.5, muted: true, twitchListens: false });
+    deaf.wheel('up');
+    assert.deepEqual(deaf.sliderEvents, ['input:0.05', 'change:0.05'], 'Twitch is asked first');
+    assert.equal(deaf.video.muted, false);
+    assert.equal(deaf.video.volume, 0.05);
+});
+
+test('the front-page player and the mini player keep the page scrolling', () => {
+    for (const where of [{ type: 'frontpage' }, { type: 'site_mini' }, { state: 'mini' }]) {
+        const page = wheelPage(Object.assign({ volume: 0.5 }, where));
+        const event = page.wheel('up');
+        assert.equal(event.prevented, false, JSON.stringify(where));
+        assert.equal(page.video.volume, 0.5);
+        assert.deepEqual(page.sliderEvents, []);
+        assert.equal(page.shown(), '');
+    }
+    // Twitch turns the same player element into the mini player and back.
+    const page = wheelPage({ volume: 0.5 });
+    page.player.setAttribute('data-a-player-type', 'site_mini');
+    assert.equal(page.wheel('up').prevented, false);
+    page.player.setAttribute('data-a-player-type', 'site');
+    assert.equal(page.wheel('up').prevented, true);
+    assert.equal(page.video.volume, 0.55);
+});
+
+test('menus and panels inside the Twitch player keep their own scrolling', () => {
+    const page = wheelPage({ volume: 0.5 });
+    for (const target of [page.menu.children[0], page.chatOverlay.children[0], page.scroller.children[0]]) {
+        const event = page.wheel('up', { target });
+        assert.equal(event.prevented, false, target.textContent);
+    }
+    assert.equal(page.video.volume, 0.5);
+    assert.equal(page.wheel('up', { target: page.slider }).prevented, true, 'over the volume slider it is still volume');
+    assert.equal(page.video.volume, 0.55);
+});
+
+test('the scroll volume setting, the master switch and Ctrl+wheel leave the wheel to the page', () => {
+    for (const saved of [{ twWheelVolume: false }, { twEnabled: false }]) {
+        const page = wheelPage({ volume: 0.5, saved });
+        assert.equal(page.wheel('up').prevented, false, JSON.stringify(saved));
+        assert.equal(page.video.volume, 0.5);
+    }
+    const page = wheelPage({ volume: 0.5 });
+    assert.equal(page.wheel('up', { ctrlKey: true }).prevented, false, 'Ctrl+wheel zooms the page');
+    assert.equal(page.video.volume, 0.5);
+
+    // Switched off while the page is open: the next pass takes it off again.
+    assert.equal(page.wheel('up').prevented, true);
+    page.tw.configure({ twWheelVolume: false });
+    page.tw.ensureWheelListener();
+    assert.equal(page.wheel('up').prevented, false);
+    assert.equal(page.video.volume, 0.55);
+});
+
+test('on a player something else routes, the wheel stops at 100% and says why once', () => {
+    const page = wheelPage({ volume: 0.95, videoProps: { mozAudioCaptured: true }, saved: { twVolumeBoost: 2 } });
+
+    page.wheel('up');
+    assert.equal(page.video.volume, 1);
+    assert.equal(page.toast(), '');
+
+    page.wheel('up');
+    assert.ok(page.toast().startsWith('Volume boost ') && page.toast().includes('something else already processes'), page.toast());
+    assert.equal(page.shown(), '🔊 100%');
+    assert.equal(page.routed.length, 0, 'a second route would play the sound twice');
+    assert.equal(page.tw.getSettings().twVolumeBoost, 2, 'the saved boost is kept for players where it works');
+
+    page.tw.document.getElementById('ytbtw-toast').textContent = '';
+    page.wheel('up');
+    assert.equal(page.toast(), '', 'the wheel fires in bursts');
+
+    page.wheel('down');
+    assert.equal(page.video.volume, 0.95);
+});
+
+test('a touchpad\'s small scrolls add up to one volume step', () => {
+    const page = wheelPage({ volume: 0.5 });
+    const pixels = deltaY => page.wheel('up', { deltaY, deltaMode: 0 });
+
+    assert.equal(pixels(-20).prevented, true, 'the page stays put while they add up');
+    pixels(-20);
+    assert.equal(page.video.volume, 0.5);
+    pixels(-20);
+    assert.equal(page.video.volume, 0.55);
+
+    // A change of direction starts over, and so does a pause.
+    pixels(-40);
+    pixels(40);
+    assert.equal(page.video.volume, 0.55);
+    pixels(20);
+    assert.equal(page.video.volume, 0.5);
+    pixels(40);
+    page.tw.advance(1000);
+    pixels(40);
+    assert.equal(page.video.volume, 0.5);
+
+    // One notch of a mouse wheel where the browser reports pixels.
+    pixels(-100);
+    assert.equal(page.video.volume, 0.55);
+});
+
+test('a copy that has been replaced lets go of the wheel and takes its level display away', () => {
+    const page = wheelPage({ volume: 0.5 });
+    page.wheel('up');
+    assert.ok(page.tw.document.getElementById('ytbtw-vol-overlay'));
+
+    page.tw.retire();
+    assert.equal(page.tw.document.getElementById('ytbtw-vol-overlay'), null);
+    assert.equal(page.wheel('up').prevented, false);
+    assert.equal(page.video.volume, 0.55);
+});
+
+test('the emote picker button takes its own width out of the chat input', () => {
+    const css = fs.readFileSync(path.join(__dirname, '..', 'src', 'twitch.css'), 'utf8');
+    const button = css.match(/#ytbtw-picker-btn \{[^}]*?\bwidth: (\d+)px;[^}]*\}/);
+    const room = css.match(
+        /\.chat-input__textarea:has\(#ytbtw-picker-btn\) \.chat-wysiwyg-input__editor \{\s*max-width: calc\(100% - (\d+)px\);\s*\}/);
+    assert.ok(button, 'the button has a fixed width');
+    assert.ok(room, 'the editor leaves room for it');
+    assert.equal(room[1], button[1], 'Twitch pads the text for its own buttons only');
+    assert.match(button[0], /box-sizing: border-box;/);
+});
+
+test('extension overlays let the mouse through only when scroll volume is told to reach through them', () => {
+    const tw = loadTwitch({ pathname: '/somechannel' });
+    const style = () => tw.document.getElementById('ytbtw-ext-passthrough');
+
+    tw.applySettings({});
+    assert.equal(style(), null, 'off by default: the overlays stay clickable');
+
+    tw.applySettings({ twWheelOverExtensions: true });
+    assert.equal(style().textContent,
+        '.extensions-video-overlay-size-container iframe { pointer-events: none !important; }',
+        'the overlay frame only, not the docked extensions');
+
+    for (const off of [{ twWheelVolume: false }, { twEnabled: false }]) {
+        tw.applySettings(Object.assign({ twWheelOverExtensions: true }, off));
+        assert.equal(style(), null, JSON.stringify(off));
+    }
 });

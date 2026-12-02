@@ -144,6 +144,16 @@ html[data-ytb-reveal] .ytb-removed:hover {
 #ytb-boost-slider.ytb-boosting .ytb-bs-label {
     color: #ffd24d;
 }
+/* Something else already routes this player's sound: the slider can't be
+ * used, and its tooltip says why. */
+#ytb-boost-slider.ytb-blocked input[type="range"] {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+#ytb-boost-slider.ytb-blocked .ytb-bs-label {
+    color: #aaa;
+    cursor: help;
+}
 
 /* ------------------------------------------------------------------
  * Cinema mode: four dark strips laid around the player's rectangle

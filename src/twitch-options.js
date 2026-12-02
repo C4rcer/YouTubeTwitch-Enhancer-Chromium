@@ -47,6 +47,8 @@ listSort: $('list-sort'),
         maxquality: $('set-maxquality'),
         hideext: $('set-hideext'),
         reruns: $('set-reruns'),
+        wheelvol: $('set-wheelvol'),
+        wheelext: $('set-wheelext'),
         compbtn: $('set-compbtn'),
         shotbtn: $('set-shotbtn'),
         speedkeys: $('set-speedkeys'),
@@ -169,6 +171,8 @@ listSort: $('list-sort'),
         els.maxquality.checked = !!data.settings.twMaxQuality;
         els.hideext.checked = !!data.settings.twHideExtensions;
         els.reruns.checked = !!data.settings.twHideReruns;
+        els.wheelvol.checked = !!data.settings.twWheelVolume;
+        els.wheelext.checked = !!data.settings.twWheelOverExtensions;
         els.compbtn.checked = !!data.settings.twCompressorButton;
         els.shotbtn.checked = !!data.settings.twShotButton;
         els.speedkeys.checked = !!data.settings.twSpeedHotkeys;
@@ -411,6 +415,8 @@ listSort: $('list-sort'),
         data.settings.twMaxQuality = els.maxquality.checked;
         data.settings.twHideExtensions = els.hideext.checked;
         data.settings.twHideReruns = els.reruns.checked;
+        data.settings.twWheelVolume = els.wheelvol.checked;
+        data.settings.twWheelOverExtensions = els.wheelext.checked;
         data.settings.twCompressorButton = els.compbtn.checked;
         data.settings.twShotButton = els.shotbtn.checked;
         data.settings.twSpeedHotkeys = els.speedkeys.checked;
@@ -496,7 +502,7 @@ listSort: $('list-sort'),
         [els.enabled, els.autoclaim, els.drops, els.moments, els.anon,
          els.emotes, els.clipdl, els.cinema, els.carousel, els.hidechat,
          els.cliphelper, els.maxquality, els.hideext,
-         els.reruns, els.compbtn, els.shotbtn, els.speedkeys, els.uptime,
+         els.reruns, els.wheelvol, els.wheelext, els.compbtn, els.shotbtn, els.speedkeys, els.uptime,
          els.previews, els.altshade, els.showdeleted, els.tabcomplete
         ].forEach(c => c.addEventListener('change', saveSettings));
         [els.lineLimit, els.batchMs, els.smoothMs].forEach(s => {

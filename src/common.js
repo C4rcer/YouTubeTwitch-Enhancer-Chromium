@@ -84,6 +84,8 @@ const YTB = (function () {
         twChatBatchMs: 0,            // reveal new messages in batches every N ms
         twSmoothScrollMs: 0,         // smooth-scroll new messages over N ms
         twVolumeBoost: 1,            // in-player volume boost (1 = 100%, native)
+        twWheelVolume: true,         // scroll over the player to change volume / boost
+        twWheelOverExtensions: false, // the mouse passes through extension overlays, so the wheel reaches the player
         twHideReruns: false,         // hide rerun-badged streams everywhere
         twAltShading: false,         // alternate chat line backgrounds
         twShowDeleted: false,        // keep moderator-deleted messages readable (struck through)

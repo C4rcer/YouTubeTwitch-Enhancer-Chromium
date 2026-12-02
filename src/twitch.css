@@ -155,23 +155,70 @@
 #ytbtw-boost.ytbtw-boosting .ytbtw-boost-label {
     color: #ffd24d;
 }
+/* Something else already routes this player's sound: the slider can't be
+ * used, and its tooltip says why. */
+#ytbtw-boost.ytbtw-blocked input[type="range"] {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+#ytbtw-boost.ytbtw-blocked .ytbtw-boost-label {
+    color: #adadb8;
+    cursor: help;
+}
+
+/* ------------------------------------------------------------------
+ * Scroll-over-player volume: the level reached, shown for a moment near
+ * the top of the player, below the line Twitch uses for its ad notice and
+ * the bar it shows on hover.
+ * ------------------------------------------------------------------ */
+#ytbtw-vol-overlay {
+    position: absolute;
+    top: 64px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 9999;
+    padding: 6px 12px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.72);
+    color: #fff;
+    font: 600 16px/1 "Inter", "Roobert", system-ui, sans-serif;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+}
+#ytbtw-vol-overlay.ytbtw-show {
+    opacity: 1;
+}
 
 /* ------------------------------------------------------------------
  * Third-party emote picker: button beside Twitch's emote button and
  * the searchable panel above the chat input.
  * ------------------------------------------------------------------ */
 #ytbtw-picker-btn {
+    box-sizing: border-box;
+    width: 34px;
     background: transparent;
     border: none;
     border-radius: 6px;
-    padding: 4px 6px;
+    padding: 4px 0;
     font-size: 16px;
     line-height: 1;
+    text-align: center;
     cursor: pointer;
     vertical-align: middle;
 }
 #ytbtw-picker-btn:hover {
     background: rgba(145, 71, 255, 0.25);
+}
+/* Twitch lays that button group over the right end of the chat input and
+ * pads the text for its own buttons only (verified live 2026-11-27: 65px of
+ * padding for Cheer and the emote picker, in a group 68px wide). The button
+ * above made the group 34px wider, so the Cheer button covered the end of a
+ * typed line. The editor gives up the button's width on top of whatever
+ * Twitch reserves: this 34px and the button's width above belong together. */
+.chat-input__textarea:has(#ytbtw-picker-btn) .chat-wysiwyg-input__editor {
+    max-width: calc(100% - 34px);
 }
 #ytbtw-picker-panel {
     position: fixed;

@@ -238,6 +238,26 @@
                 }
             } catch (error) { /* step the element below */ }
         }
+        // Twitch does not notice a volume written to the element: its slider
+        // stays put, nothing is saved, and a reload brings the old level
+        // back. A change through its own slider moves it, is saved, and
+        // unmutes a muted player (verified live 2026-11-27). A content
+        // script's write to the input lands past the value tracker React
+        // keeps on the page's side, so React sees a new value with the event.
+        const slider = SITE === 'twitch'
+            ? document.querySelector('input[data-a-target="player-volume-slider"]') : null;
+        if (slider) {
+            const level = Math.min(100, Math.max(0,
+                Math.round((video.muted ? 0 : video.volume * 100) + step)));
+            try {
+                slider.value = String(level / 100);
+                slider.dispatchEvent(new Event('input', { bubbles: true }));
+                slider.dispatchEvent(new Event('change', { bubbles: true }));
+            } catch (error) { /* the element below */ }
+            if (level > 0 && video.muted) video.muted = false;
+            if (Math.abs(video.volume - level / 100) > 0.005) video.volume = level / 100;
+            return level;
+        }
         video.volume = Math.min(1, Math.max(0, video.volume + step / 100));
         if (video.volume > 0) video.muted = false;
         return Math.round(video.volume * 100);

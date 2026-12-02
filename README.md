@@ -121,7 +121,10 @@ are never synced.
 - **Keep autoplay off / auto-expand description.** Two small optional toggles.
 - **In-player volume boost.** A second slider appears next to YouTube's own
   volume control once volume sits at 100%, extending it to 500% via a Web
-  Audio gain node; scrolling over the player adjusts volume/boost.
+  Audio gain node; scrolling over the player adjusts volume/boost. A player
+  whose sound another extension already processes is left alone: the slider
+  is greyed out there and says why. The same holds after the extension
+  updates while a boosted page is open, until that page is reloaded.
 - **Cinema mode.** A ◐ button darkens everything around the player.
 - **Import / export / sync.** One-click JSON export/import (merge, no
   duplicates) and optional **browser sync** (e.g. Chrome Sync) so your block
@@ -214,6 +217,13 @@ page.
   instead of "Auto".
 - **In-player volume boost, audio compressor, screenshot, cinema mode**: same
   as the YouTube side.
+- **Scroll over the player for volume.** The wheel changes Twitch's volume in
+  steps of 5% through Twitch's own slider, so the slider follows and the level
+  is saved, and above 100% the volume boost. The front-page and mini players
+  are left alone. Where a channel's interactive extension overlay covers the
+  video, the wheel goes into that overlay and never reaches the page: the
+  opt-in "Scroll volume through extension overlays" lets the mouse pass
+  through those overlays (they can then no longer be clicked).
 - **Speed hotkeys on VODs & clips.** Live streams are never touched.
 - **Stream uptime.** A ⏱ chip next to the viewer count, read from the page
   itself with no extra requests (best-effort).

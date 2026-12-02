@@ -6,6 +6,49 @@ shipped from this repo as "4.8.0" and "4.8.1"; they correspond to
 Firefox 4.7.1 and 4.7.2 and have been renumbered to match (nothing was
 ever published to the Chrome Web Store under the old numbers).
 
+## 4.8.17 - 2026-11-27
+
+Brings this repo to the Firefox 4.8.17 feature set, apart from that version's "More free add-ons" card; the Firefox CHANGELOG has the full story.
+
+### Added
+
+- **Scroll over the Twitch player for volume.** The wheel changes Twitch's volume in steps of 5%, and above 100% the volume boost, up to 500%. It goes through Twitch's own slider, so the slider follows and Twitch saves the level. The page does not scroll while the pointer is on the player. The front-page player and the mini player are left alone, and so are the player's menus and this extension's chat overlay. Chrome reports every wheel in pixels: those add up to steps, one per notch. New setting "Scroll over the player for volume" on the Twitch settings page, on by default.
+- **Scroll volume through extension overlays** (Twitch settings page, off by default). A channel's interactive extension overlay is a frame over the whole video, and a wheel event over it never reaches the page. With this setting on, the mouse passes through those overlays: the wheel reaches the player, and the overlays can no longer be clicked.
+
+### Fixed
+
+- On Twitch, the Cheer button covered the end of what you typed in chat while third-party emotes were on. The extension's emote button made Twitch's button group 34 px wider than the room Twitch keeps clear in the text. The text now stops short by that button's width.
+- The volume shortcuts from "Input actions" set the Twitch player's volume on the video element only, so Twitch's slider and its saved level stayed behind. They now go through Twitch's slider. The boost slider does the same when it sets Twitch's volume to 100%.
+
+### Not ported
+
+- The "More free add-ons" card of Firefox 4.8.17: the add-ons it lists are Firefox add-ons. `src/settings-enhancements.js`, `src/ui.css`, `src/options.html`, `src/twitch-options.html` (apart from the two new toggles) and `src/popup.html` therefore differ from Firefox in those places, and `src/more-addons.js`, `src/more-addons-card.js` and `tests/more-addons.test.js` do not exist here.
+
+### Validation
+
+- Checked on 2026-11-27 on twitch.tv, signed out, in a throwaway headless Chrome 153 profile with this tree loaded unpacked through CDP `Extensions.loadUnpacked`, muted, with wheel input sent through CDP `Input.dispatchMouseEvent`.
+  - Chat input, third-party emotes switched on: the editor was 215 px wide and text put into it stopped 3 px past the left edge of the Cheer button, which is what Twitch's own two buttons leave. As installed (emotes off, no extra button) the editor was 249 px wide with the same 3 px.
+  - On a channel with an extension overlay frame the size of the player, as installed: two notches over the video changed nothing, because the wheel went into the frame.
+  - With "Scroll volume through extension overlays" on: 50% to 55%, down to 45%, up to 100%, on to a 110% boost, back to 95%; after Twitch's mute button, eight notches up ended at 40%, unmuted. Ten touchpad scrolls of 12 px added up to two steps. Each step moved Twitch's slider and its saved `volume`, and a reload came back at the last level. The wheel over the stream title scrolled the page and left the volume alone.
+- Not checked in Chrome: Twitch signed in, a channel without an extension overlay, the mini player and the front page (both checked in Firefox), and the "Input actions" shortcuts.
+- Fourteen regressions came over from Firefox: twelve in `tests/twitch.test.js`, two in `tests/player-controls.test.js`. Full suite passes 180/180.
+
+## 4.8.16 - 2026-11-27
+
+Brings this repo to the Firefox 4.8.16 feature set; the Firefox CHANGELOG has the full story.
+
+### Fixed
+
+- The volume boost and the compressor never checked whether something else already had the player's sound in a Web Audio graph: another extension, or the copy of this one that an update left behind, whose graph keeps playing. On both sites such a player is now left alone. The boost slider is greyed out and reads "off", or "reload" after an update, its tooltip says who has the sound, and trying to boost or to switch the compressor on shows the same in a notice. A saved boost is kept for the players where it works. The Twitch side now sets the same `data-ytb-boost-wired` marker on the video as the YouTube side, and builds its own boost slider after an update instead of reusing the old copy's.
+- Where the browser refuses a second route with an error, that attempt used to pass silently: the slider went up and the setting was saved with nothing happening, and on Twitch the compressor reported "on". The refusal is now remembered for that player and shown the same way.
+
+### Validation
+
+- Same code as Firefox 4.8.16 for this change, brought over by a three-way merge per file. The measurements and the live checks with a second add-on were done in Firefox only (see its CHANGELOG): there a second route is not refused, and both graphs play.
+- Checked on 2026-11-27 in a throwaway headless Chrome 153 profile with the built package unpacked, loaded through CDP `Extensions.loadUnpacked`, on local stand-ins for a Twitch channel page and a YouTube watch page (every host name resolved to the test machine). Alone, the boost went to 110% and the compressor switched on, on both pages. Chrome's refusal of a second source node does reach across two extensions: a small test extension that routes the player got `InvalidStateError` once this one had routed it. With the test extension routing first, the boost slider read "off" and was disabled, the notice gave the reason, the compressor stayed off and the saved boost stayed at 100%, on both pages. The released 4.8.15 in the same test moved its slider to 110% and then 120% and saved that with nothing happening, and on Twitch reported the compressor as on.
+- Not checked: the real twitch.tv and youtube.com pages, and an update of the extension while a boosted page is open.
+- The thirteen Firefox regressions came across unchanged, seven in `tests/content-filter.test.js` and six in `tests/twitch.test.js`. The content-filter harness now also takes extra elements by id. Full suite passes 166/166.
+
 ## 4.8.15 - 2026-11-19
 
 Brings this repo to the Firefox 4.8.15 feature set; the Firefox CHANGELOG has the full story.
