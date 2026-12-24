@@ -7,7 +7,13 @@
     <link rel="stylesheet" href="ui.css">
     <link rel="stylesheet" href="settings-enhancements.css">
     <style>
-        :root { --accent: #9147ff; --accent-2: #bf94ff; }
+        :root, :root[data-theme] { --accent: #9147ff; --accent-2: #bf94ff; --accent-fill: #9147ff; --danger: #ff6b6b; }
+        :root[data-theme="light"] { --accent: #772ce8; --accent-2: #6a28d9; --accent-fill: #772ce8; --danger: #c92525; }
+        @media (prefers-color-scheme: light) {
+            :root:not([data-theme]), :root[data-theme="system"] {
+                --accent: #772ce8; --accent-2: #6a28d9; --accent-fill: #772ce8; --danger: #c92525;
+            }
+        }
         body { max-width: 720px; margin: 0 auto; }
         .twocol { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
         @media (max-width: 620px) { .twocol { grid-template-columns: 1fr; } }
@@ -23,7 +29,6 @@
             padding: 0 4px; font-size: 13px; cursor: pointer; }
         .footer { display: flex; justify-content: space-between; align-items: center;
             padding: 12px 16px; color: var(--muted); font-size: 12px; }
-        button.primary:hover { background: #a970ff; }
         .pill .n { color: var(--accent-2); }
     </style>
 </head>
@@ -34,7 +39,7 @@
             <h1>YouTube/Twitch Enhancer</h1>
             <div class="sub">Twitch: blocked channels, categories, title keywords, and settings · <a href="options.html">YouTube settings →</a></div>
         </div>
-        <label class="toggle" title="Master switch — turns every Twitch feature on or off">
+        <label class="toggle" title="Master switch for every Twitch feature">
             <input type="checkbox" id="tw-enabled">
             <span class="t-text"><b>Enabled</b></span>
         </label>
@@ -93,11 +98,11 @@
         </div>
     </div>
     <div class="twocol">
-        <div class="section">
+        <div class="section" data-ytb-title="Blocked channels">
             <h2>Blocked channels (<span id="ch-count">0</span>)</h2>
             <div class="list" id="channel-list"></div>
         </div>
-        <div class="section">
+        <div class="section" data-ytb-title="Blocked categories">
             <h2>Blocked categories (<span id="cat-count">0</span>)</h2>
             <div class="list" id="category-list"></div>
         </div>
@@ -248,7 +253,6 @@
             <button id="clear-btn" class="danger">🗑 Clear Twitch lists</button>
         </div>
         <input type="file" id="import-file" class="hidden-input" accept="application/json,.json">
-        <div class="status" id="status" role="status" aria-live="polite"></div>
         <div class="muted" style="margin-top:10px;font-size:12px;">
             Exports contain both the YouTube and Twitch lists in one file. Import merges (no duplicates).
             "Clear" only empties the Twitch lists — YouTube data is untouched.
@@ -262,6 +266,8 @@
             <a class="kofi" href="https://ko-fi.com/carcer7378" target="_blank" rel="noopener"><span class="heart">♥</span> Support development on Ko-fi</a>
         </span>
     </div>
+
+    <div class="status page-status" id="status" role="status" aria-live="polite"></div>
 
     <script src="feature-core.js"></script>
     <script src="common.js"></script>

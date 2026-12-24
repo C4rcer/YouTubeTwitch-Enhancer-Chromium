@@ -297,7 +297,7 @@ test('configured keyboard and wheel actions handle media and show conflicts nowh
     assert.equal(key.prevented, true);
     assert.equal(key.stopped, true);
 
-    const wheel = harness.fire('wheel', { deltaY: -1 });
+    const wheel = harness.fire('wheel', { deltaMode: 1, deltaY: -3 });
     assert.equal(harness.video.volume, 0.55);
     assert.equal(wheel.prevented, true);
 });
@@ -320,7 +320,7 @@ test('YouTube volume shortcuts step the player volume, not a loudness-normalized
         isMuted: () => false
     });
     harness.video.volume = 0.497;
-    harness.fire('wheel', { deltaY: 1 });
+    harness.fire('wheel', { deltaMode: 1, deltaY: 3 });
     assert.equal(volume, 95, 'one step down from YouTube\'s 100%, not from the element\'s 50%');
     const osd = harness.document.getElementById('ytb-input-osd');
     assert.equal(osd && osd.textContent, 'Volume 95%');
@@ -337,7 +337,7 @@ test('Chromium volume shortcuts ask the MAIN world for the player volume', async
     harness.on('ytb-volume-query', answer);
     harness.on('ytb-volume-set', event => { volume = Number(event.detail); answer(); });
     harness.video.volume = 0.497;
-    harness.fire('wheel', { deltaY: 1 });
+    harness.fire('wheel', { deltaMode: 0, deltaY: 100 });
     assert.equal(volume, 95);
     assert.equal(harness.video.volume, 0.497, 'the element is left to the player');
     assert.equal(harness.document.getElementById('ytb-input-osd').textContent, 'Volume 95%');
@@ -382,14 +382,14 @@ test("Twitch volume shortcuts go through Twitch's own slider, so it follows and 
     const { harness, sliderEvents } = twitchHarness({ volume: 0.5 });
     await settle();
 
-    const up = harness.fire('wheel', { deltaY: -1 });
+    const up = harness.fire('wheel', { deltaMode: 1, deltaY: -3 });
     assert.equal(up.prevented, true);
     assert.deepEqual(sliderEvents, ['input:0.55', 'change:0.55']);
     assert.equal(harness.video.volume, 0.55);
     assert.equal(harness.document.getElementById('ytb-input-osd').textContent, 'Volume 55%');
 
-    harness.fire('wheel', { deltaY: 1 });
-    harness.fire('wheel', { deltaY: 1 });
+    harness.fire('wheel', { deltaMode: 1, deltaY: 3 });
+    harness.fire('wheel', { deltaMode: 1, deltaY: 3 });
     assert.equal(harness.video.volume, 0.45);
     assert.equal(sliderEvents[sliderEvents.length - 1], 'change:0.45');
 });
@@ -397,15 +397,39 @@ test("Twitch volume shortcuts go through Twitch's own slider, so it follows and 
 test('a Twitch volume shortcut unmutes through Twitch, and still works without its slider', async () => {
     const muted = twitchHarness({ volume: 0, muted: true });
     await settle();
-    muted.harness.fire('wheel', { deltaY: -1 });
+    muted.harness.fire('wheel', { deltaMode: 1, deltaY: -3 });
     assert.deepEqual(muted.sliderEvents, ['input:0.05', 'change:0.05']);
     assert.equal(muted.harness.video.muted, false);
     assert.equal(muted.harness.video.volume, 0.05);
 
     const bare = twitchHarness({ volume: 0.5, slider: false });
     await settle();
-    bare.harness.fire('wheel', { deltaY: -1 });
+    bare.harness.fire('wheel', { deltaMode: 1, deltaY: -3 });
     assert.equal(bare.harness.video.volume, 0.55);
+});
+
+test('a volume shortcut leaves the step to an active boost', async () => {
+    const harness = buildHarness({
+        settings: { enabled: true },
+        inputBindings: {
+            youtube: { enabled: true, keyboard: {}, mouse: {}, wheel: { volumeDown: 'WheelDown' } }
+        }
+    });
+    await settle();
+    let volume = 100;
+    Object.assign(harness.player, {
+        getVolume: () => volume, setVolume(value) { volume = value; }, isMuted: () => false
+    });
+    // What content.js does while the boost is above 100%.
+    const steps = [];
+    harness.on('ytb-volume-step', event => {
+        steps.push([event.detail.site, event.detail.step]);
+        event.detail.percent = 195;
+    });
+    harness.fire('wheel', { deltaMode: 1, deltaY: 3 });
+    assert.deepEqual(steps, [['youtube', -5]]);
+    assert.equal(volume, 100, 'YouTube stays at the 100% the boost holds it at');
+    assert.equal(harness.document.getElementById('ytb-input-osd').textContent, 'Volume 195%');
 });
 
 test('configured shortcuts are ignored in editable targets', async () => {
@@ -583,7 +607,8 @@ test('Chromium profiles ask the MAIN world whether YouTube is live', async () =>
     const applied = [];
     harness.on('ytb-apply-playback-profile', event => applied.push(event.detail));
     await settle();
-    assert.equal(queries, 1);
+    // Once whether the player has reached this video, once whether it is live.
+    assert.equal(queries, 2);
     assert.equal(harness.video.playbackRate, 1, 'a live stream keeps its speed');
     assert.equal(applied.length, 1);
 
@@ -591,4 +616,33 @@ test('Chromium profiles ask the MAIN world whether YouTube is live', async () =>
     harness.fire('loadedmetadata', {});
     for (let i = 0; i < 100 && applied.length < 2; i++) await settle();
     assert.equal(harness.video.playbackRate, 1.5, 'a normal video gets the profile speed');
+});
+
+test('a wheel shortcut has no listener while the site is switched off', async () => {
+    const data = enabled => ({ settings: { enabled }, inputBindings: { youtube: { enabled: true, keyboard: {}, mouse: {}, wheel: { volumeUp: 'WheelUp' } } } });
+    const harness = buildHarness(data(false));
+    for (const [enabled, count] of [[false, 0], [true, 1], [false, 0]]) {
+        harness.changeData(data(enabled));
+        await settle();
+        assert.equal(harness.listenerOwners('wheel').length, count, 'enabled: ' + enabled);
+    }
+});
+
+test('on Twitch a channel gets its own profile, and the live edge exists on live streams only', async () => {
+    const harness = buildHarness({
+        settings: { twEnabled: true },
+        inputBindings: { twitch: { enabled: true, keyboard: { liveEdge: 'KeyL' }, mouse: {}, wheel: {} } },
+        playbackProfiles: [{ id: 'loud', name: 'Loud', sites: ['twitch'], volumeBoost: 2 }],
+        channelPlaybackProfiles: { twitch: { somechannel: 'loud' } }
+    }, { twitch: true });
+    const applied = [], asked = [];
+    harness.on('ytb-apply-playback-profile', event => applied.push(event.detail.id));
+    harness.on('ytbtw-experience-action', event => asked.push(event.detail.action));
+    await settle();
+    assert.deepEqual(applied, ['loud']);
+    const press = () => harness.fire('keydown', Object.assign({}, bracketRight, { code: 'KeyL', key: 'l' })).prevented;
+    assert.equal(press(), true);
+    harness.location.pathname = '/videos/123';
+    assert.equal(press(), false, 'the key stays the page\'s on a video');
+    assert.deepEqual(asked, ['liveEdge']);
 });

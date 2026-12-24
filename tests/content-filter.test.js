@@ -6,7 +6,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
+const { fakeAudio } = require('./fake-audio');
 
+const AUDIO_PATH = path.join(__dirname, '..', 'src', 'player-audio.js');
 const CONTENT_PATH = path.join(__dirname, '..', 'src', 'content.js');
 
 class FakeClassList {
@@ -209,7 +211,10 @@ function loadContentHarness(watched, options = {}) {
             }
             return dom ? dom.querySelector(selector) : null;
         },
-        querySelectorAll(selector) { return dom ? dom.querySelectorAll(selector) : []; },
+        querySelectorAll(selector) {
+            if (watchTitle && /data-ytb-de-(title|await-title|watch-written)\]/.test(selector)) return [watchTitle];
+            return dom ? dom.querySelectorAll(selector) : [];
+        },
         getElementById(id) {
             return elements.get(id) || (options.elements && options.elements[id]) || null;
         },
@@ -294,7 +299,7 @@ function loadContentHarness(watched, options = {}) {
         confirm: () => true,
         MutationObserver: FakeMutationObserver,
         YTBWatchedDB: watchedDb,
-        YTBFeatures: storage ? require('../src/feature-core.js') : undefined
+        YTBFeatures: require('../src/feature-core.js')
     };
     context.self = context;
     context.window = context;
@@ -315,8 +320,11 @@ function loadContentHarness(watched, options = {}) {
         rebuildDerived,
         setVolumeBoost,
         ensureBoostGraph,
+        applyVolumeBoost,
         updateBoostUI,
         onCompClick,
+        retireInstance,
+        runAll() { runAll(); },
         instanceId: INSTANCE_ID,
         spyToast() {
             const seen = [];
@@ -342,6 +350,8 @@ function loadContentHarness(watched, options = {}) {
         beginDeArrowWatchNavigation,
         finishDeArrowWatchNavigation,
         refreshDeArrowWatchTitle,
+        restoreDeArrowTitles,
+        pruneWatchTitleLeftovers,
         setDeArrowCache(vid, value) { deCache.set(vid, value); },
         completeWatchPlayerData(token, requestedVid, videoId, title) {
             onPageQualityMessage({
@@ -374,12 +384,8 @@ function loadContentHarness(watched, options = {}) {
             state = normalize(input || {});
             settings = Object.assign({}, DEFAULT_SETTINGS, state.settings);
             hiddenSet = new Set(state.hiddenVideoIds);
-            blockedIndex = { handles: new Set(), ids: new Set(), names: new Set() };
-            for (const channel of state.blockedChannels) {
-                if (channel.handle) blockedIndex.handles.add(channel.handle.toLowerCase());
-                if (channel.channelId) blockedIndex.ids.add(channel.channelId);
-                if (channel.name) blockedIndex.names.add(channel.name.toLowerCase().trim());
-            }
+            stateLoaded = true;
+            blockedIndex = indexChannels(state.blockedChannels);
             keywordMatchers = compileMatcherList(state.blockedKeywords);
             curChannelInfo = null;
             configVersion++;
@@ -392,11 +398,12 @@ function loadContentHarness(watched, options = {}) {
     source = source.replace(marker, hook + '})();');
 
     vm.createContext(context);
+    vm.runInContext(fs.readFileSync(AUDIO_PATH, 'utf8'), context, { filename: AUDIO_PATH });
     vm.runInContext(source, context, { filename: CONTENT_PATH });
     return Object.assign(context.__YTB_FILTER_TEST__, {
         channelAttributions,
         postedMessages,
-        fire: (type, detail) => (listeners[type] || []).forEach(fn => fn({ type, detail })),
+        fire: (type, detail, more) => (listeners[type] || []).forEach(fn => fn(Object.assign({ type, detail }, more))),
         setHidden: value => { document.hidden = value; },
         mutate,
         runLatestTimeout() {
@@ -1086,6 +1093,39 @@ test('watch-page DeArrow removes its stale text node when YouTube appends the ne
     assert.equal(title.dataset.ytbDeOriginalTitle, 'Native B');
 });
 
+test('DeArrow titles switched off mid-video leave nothing in front of the next titles', () => {
+    const title = new FakeHeading('Native A');
+    const playerData = { video_id: 'video-a', title: 'Native A' };
+    const flexyData = { videoId: 'video-a' };
+    const api = loadContentHarness(
+        new Set(), { watchTitle: title, playerData, flexyData }
+    );
+    let own = title.childNodes[0];
+    // YouTube takes out only the text it put in itself, then adds the next.
+    const next = (id, text) => {
+        title.removeChild(own);
+        own = new FakeHeadingText(text);
+        title.childNodes.push(own);
+        api.setPath('/watch?v=' + id);
+        flexyData.videoId = playerData.video_id = id;
+        playerData.title = text;
+        const before = title.textContent;
+        api.pruneWatchTitleLeftovers();
+        return [before, title.textContent];
+    };
+
+    api.configure({ settings: { enabled: true, deArrowTitles: true } });
+    api.setPath('/watch?v=video-a');
+    api.setDeArrowCache('video-a', { title: 'Community A' });
+    api.processDeArrowWatchPage();
+    assert.equal(title.textContent, 'Community A');
+    api.configure({ settings: { enabled: true, deArrowTitles: false } });
+    api.restoreDeArrowTitles();
+    assert.equal(title.textContent, 'Native A');
+    assert.deepEqual(next('video-b', 'Native B'), ['Native ANative B', 'Native B']);
+    assert.deepEqual(next('video-c', 'Native C'), ['Native C', 'Native C']);
+});
+
 test('watch-page DeArrow trusts native hydration over its own last repair', () => {
     const title = new FakeDecoratedText('Native A');
     const playerData = { video_id: 'video-a', title: 'Native A' };
@@ -1579,13 +1619,16 @@ function normalizingPlayer(factor) {
         unMute() { muted = false; video.muted = false; },
         getVideoData: () => null,
         appendChild() {},
+        classList: h('div').classList,
+        contains: () => true,
         closest: selector => selector === '#movie_player' ? player : null
     };
     const dom = {
         querySelector: selector => /^video/.test(selector) ? video : null,
         querySelectorAll: () => []
     };
-    const wheel = (deltaY, target = player) => ({ deltaY, target, preventDefault() {}, stopPropagation() {} });
+    // One notch of a mouse wheel, as Chrome reports it: 100 px.
+    const wheel = (notches, target = player) => ({ deltaMode: 0, deltaY: notches * 100, target, preventDefault() {}, stopPropagation() {} });
     return { video, player, dom, calls, wheel };
 }
 
@@ -1900,7 +1943,8 @@ test('the default speed leaves a live stream alone and waits for the player afte
     api.applyDefaultSpeed();
     page.player.data = { video_id: 'liveStream2', isLive: true };
     api.applyDefaultSpeed();
-    assert.deepEqual(page.player.rates, [1.5], 'the second live stream is left alone too');
+    assert.deepEqual(page.player.rates, [1.5, 1], 'YouTube took the default along: a live stream plays at 1x');
+    assert.equal(page.video.playbackRate, 1);
 });
 
 test("a playback profile's speed skips a live stream", () => {
@@ -1984,30 +2028,6 @@ test('Chromium asks the MAIN world whether the player is live, synchronously', (
         'the live check itself posts no messages');
 });
 
-// Web Audio stand-in that records which elements were routed through it.
-function fakeAudio() {
-    const routed = [];
-    const node = () => ({ connect() {}, disconnect() {} });
-    const param = () => ({ value: 0 });
-    class AudioContext {
-        constructor() { this.state = 'running'; this.destination = node(); }
-        createMediaElementSource(element) {
-            routed.push(element);
-            // What a browser does that allows one source node per element.
-            if (element.sourceTaken) throw Object.assign(new Error('already connected'), { name: 'InvalidStateError' });
-            return node();
-        }
-        createGain() { return Object.assign(node(), { gain: { value: 1 } }); }
-        createDynamicsCompressor() {
-            return Object.assign(node(), {
-                threshold: param(), knee: param(), ratio: param(), attack: param(), release: param()
-            });
-        }
-        resume() { return Promise.resolve(); }
-    }
-    return { AudioContext, routed };
-}
-
 // A watch page at YouTube's 100% whose player something may already route.
 function boostPage(mark, saved) {
     const yt = normalizingPlayer(1);
@@ -2022,7 +2042,9 @@ function boostPage(mark, saved) {
         blockShorts: false, hideSidebarSpinner: false, hideEndScreen: false
     }, saved) });
     api.setPath('/watch?v=dQw4w9WgXcQ');
-    return { yt, api, routed: audio.routed, toasts: api.spyToast() };
+    // A press somewhere in the page, on nothing in particular.
+    const press = () => api.fire('pointerdown', undefined, { target: { closest: () => null } });
+    return { yt, api, audio, press, routed: audio.routed, toasts: api.spyToast(), heard: () => audio.level(yt.video) };
 }
 
 // Firefox routes an element a second time without complaint, and both graphs
@@ -2034,6 +2056,113 @@ const ROUTED_ELSEWHERE = [
     ['an updated-away copy of this add-on', { props: { mozAudioCaptured: true }, dataset: { ytbBoostWired: 'previous-copy' } },
         'needs a page reload']
 ];
+
+// The report (2026-12-23): a video opened in a new tab autoplayed quieter
+// until the first click anywhere in the page, then jumped up.
+for (const [what, saved, check] of [
+    ['boost', { volumeBoost: 2 }, page => assert.equal(page.heard(), 2)],
+    ['compressor', { ytCompressorOn: true }, page => assert.equal(page.audio.compressed(page.yt.video), true)]
+]) {
+    test('a saved ' + what + ' is on when an autoplaying video starts, not at the first click', () => {
+        const page = boostPage({}, saved);
+        page.api.fire('playing');
+        check(page);
+        assert.equal(page.routed.length, 1);
+        page.press();
+        check(page);
+        assert.equal(page.routed.length, 1);
+    });
+}
+
+test('a boost whose settings arrive after the player is still on without a click', () => {
+    // A long watched history is read before the first pass, so the profile
+    // code can run on the defaults first: it used to be the only other start.
+    const page = boostPage({}, {});
+    page.api.fire('playing');
+    page.api.fire('ytb-apply-playback-profile', { site: 'youtube', speed: null, volumeBoost: null });
+    assert.equal(page.routed.length, 0);
+    page.api.configure({ settings: { enabled: true, volumeBoost: 2 } });
+    page.api.applyVolumeBoost();
+    assert.equal(page.heard(), 2);
+});
+
+test('with the add-on switched off a saved boost and the compressor stay out of the sound', () => {
+    const page = boostPage({}, { enabled: false, volumeBoost: 2, ytCompressorOn: true });
+    page.api.fire('playing');
+    page.press();
+    page.api.fire('ytb-apply-playback-profile', { site: 'youtube', speed: null, volumeBoost: 3 });
+    assert.equal(page.routed.length, 0);
+    assert.equal(page.heard(), 1);
+});
+
+test('switching the add-on off takes the boost and the compressor out of a playing video', () => {
+    const page = boostPage({}, { volumeBoost: 2, ytCompressorOn: true });
+    page.api.fire('playing');
+    assert.equal(page.heard(), 2);
+    page.api.getSettings().enabled = false;
+    page.api.runAll();
+    assert.equal(page.heard(), 1);
+    assert.equal(page.audio.compressed(page.yt.video), false);
+});
+
+test('the start of a saved boost waits for an ad to end', () => {
+    const page = boostPage({}, { volumeBoost: 2 });
+    page.yt.player.classList.add('ad-showing');
+    page.api.fire('playing');
+    page.press();
+    assert.equal(page.routed.length, 0);
+    page.yt.player.classList.remove('ad-showing');
+    page.api.fire('playing');
+    assert.equal(page.heard(), 2);
+});
+
+test('the hover preview on the home page does not take the boost from the real player', () => {
+    const page = boostPage({}, { volumeBoost: 2 });
+    const main = page.yt.video;
+    const preview = h('video', { class: 'html5-main-video' });
+    h('div', { id: 'inline-preview-player' }, preview);
+    const dom = page.yt.dom;
+    const first = dom.querySelector;
+    dom.querySelector = selector => /^video/.test(selector) ? preview :
+        selector === '#movie_player video' ? main : first(selector);
+    page.press();
+    assert.deepEqual(page.routed, [main]);
+});
+
+test("a playback profile's boost leaves a muted player muted", () => {
+    const page = boostPage({}, { volumeBoost: 2 });
+    page.yt.player.mute();
+    page.api.fire('ytb-apply-playback-profile', { site: 'youtube', speed: null, volumeBoost: null });
+    assert.equal(page.yt.player.isMuted(), true, 'YouTube unmuted itself on every new video');
+    page.api.onPlayerWheel(page.yt.wheel(-1));
+    assert.equal(page.yt.player.isMuted(), false, 'the wheel still unmutes');
+});
+
+test('a volume shortcut steps an active boost instead of being undone', () => {
+    const page = boostPage({}, { volumeBoost: 1.1 });
+    const step = by => {
+        const detail = { site: 'youtube', step: by, percent: null };
+        page.api.fire('ytb-volume-step', detail);
+        return detail.percent;
+    };
+    assert.equal(step(-5), 105);
+    assert.equal(page.heard(), 1.05);
+    assert.equal(step(-5), 100);
+    assert.equal(page.api.getSettings().volumeBoost, 1);
+    assert.equal(step(-5), null, "without a boost the step is YouTube's own");
+
+    const other = { site: 'twitch', step: -5, percent: null };
+    page.api.fire('ytb-volume-step', other);
+    assert.equal(other.percent, null);
+});
+
+test('an update lets go of the page: no new start afterwards', () => {
+    const page = boostPage({}, { volumeBoost: 2 });
+    page.api.retireInstance();
+    page.api.fire('playing');
+    page.press();
+    assert.equal(page.routed.length, 0);
+});
 
 test('the volume boost routes a free player once and marks it', () => {
     const page = boostPage({});

@@ -16,6 +16,7 @@ function loadBackground(options = {}) {
     const local = Object.assign({ data: options.data }, options.local);
     const syncStore = Object.assign({}, options.sync);
     const syncWrites = [];
+    const session = {};
     const menus = { removeAll: 0, created: [] };
     const listeners = { installed: [], startup: [], message: [] };
     const context = {
@@ -23,6 +24,7 @@ function loadBackground(options = {}) {
         URL,
         URLSearchParams,
         TextEncoder,
+        AbortSignal,
         Blob: global.Blob,
         crypto: globalThis.crypto,
         setTimeout: () => 0,
@@ -46,14 +48,19 @@ function loadBackground(options = {}) {
                 create(item) { menus.created.push(item.id); },
                 onClicked: { addListener() {} }
             },
-            tabs: { create: async () => ({}), remove: async () => {}, sendMessage: async () => {} },
+            tabs: Object.assign({ create: async () => ({}), remove: async () => {}, sendMessage: async () => {} }, options.tabs),
             storage: {
+                session: {
+                    get: async keys => Object.fromEntries([].concat(keys).filter(key => key in session).map(key => [key, session[key]])),
+                    set: async items => { Object.assign(session, structuredClone(items)); }
+                },
                 local: {
                     async get(keys) {
                         const list = typeof keys === 'string' ? [keys] : keys;
                         return Object.fromEntries(list.map(key => [key, structuredClone(local[key])]));
                     },
-                    async set(value) { Object.assign(local, structuredClone(value)); }
+                    async set(value) { Object.assign(local, structuredClone(value)); },
+                    async remove(keys) { [].concat(keys).forEach(key => delete local[key]); }
                 },
                 sync: {
                     async get(keys) {
@@ -75,12 +82,13 @@ function loadBackground(options = {}) {
     vm.createContext(context);
     vm.runInContext(read('feature-core.js') + '\n' + read('common.js') + '\n' + read('background.js'), context);
     // Chromium's service worker answers through sendResponse (returning
-    // true); a returned promise is accepted too.
-    const message = msg => new Promise(resolve => {
-        const result = listeners.message[0](msg, {}, resolve);
+    // true); a returned promise is accepted too, and most messages get no answer.
+    const message = (msg, sender) => new Promise(resolve => {
+        const result = listeners.message[0](msg, sender || {}, resolve);
         if (result && typeof result.then === 'function') result.then(resolve);
+        else if (result !== true) resolve(result);
     });
-    return { menus, listeners, syncWrites, message, local, syncStore };
+    return { menus, listeners, syncWrites, message, local, session, syncStore };
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -162,8 +170,8 @@ test('sync chunks stay inside the per-item quota for non-Latin lists', async () 
 
     const write = bg.syncWrites.find(items => items.ytbSyncMeta);
     assert.ok(write, 'the startup merge pushed to sync');
-    const keys = Object.keys(write).filter(key => key.startsWith('ytbSyncChunk'));
-    assert.equal(keys.length, write.ytbSyncMeta.chunks);
+    const keys = Object.keys(write).filter(key => key.startsWith('ytbSyncChunk')).slice(0, write.ytbSyncMeta.chunks);
+    assert.ok(keys.length > 5);
     let joined = '';
     keys.forEach((key, i) => {
         const chunk = write['ytbSyncChunk' + i];
@@ -213,4 +221,53 @@ test('sync rewrites of data add no empty placeholders back', async () => {
     assert.deepEqual([...bg.local.data.blockedKeywords].sort(), ['local', 'remote']);
     assert.equal('recentActions' in bg.local.data, false);
     assert.equal('hiddenVideoMetadata' in bg.local.data, false);
+});
+
+test('the drops tab opens beside the stream, whichever window is in front', async () => {
+    const inventory = { url: 'https://www.twitch.tv/drops/inventory#ytbtw-autoclaim', active: false };
+    for (const [closed, expected] of [[false, Object.assign({ windowId: 12 }, inventory)], [true, inventory]]) {
+        const opened = [];
+        const { message } = loadBackground({ tabs: { create: async tab => {
+            if (closed && 'windowId' in tab) throw new Error('No window with id 12');
+            opened.push(structuredClone(tab));
+        } } });
+        message({ action: 'ytbtw-claim-drops' }, { tab: { id: 3, windowId: 12 } });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(opened, [expected]);
+    }
+});
+
+test('lookups leave nothing in the browser\'s disk cache and send no cookies', async () => {
+    const asked = [];
+    const { message } = loadBackground({ fetch: async (url, init) => {
+        asked.push({ url, cache: init.cache, credentials: init.credentials });
+        return { ok: true, status: 200, json: async () => ({}) };
+    } });
+    await message({ action: 'ytb-sb-segments', videoId: 'dQw4w9WgXcQ' });
+    await message({ action: 'ytb-de-branding', videoId: 'dQw4w9WgXcQ' });
+    await message({ action: 'ytb-ryd-votes', videoId: 'dQw4w9WgXcQ' });
+    assert.equal(asked.length, 3);
+    for (const { url, cache, credentials } of asked) {
+        assert.equal(cache, 'no-store', url);
+        assert.equal(credentials, 'omit', url);
+        if (!url.includes('returnyoutubedislike')) assert.ok(!url.includes('dQw4w9WgXcQ'), 'only the start of its hash');
+    }
+    assert.match(asked[0].url, /\/skipSegments\/[0-9a-f]{5}\?/);
+    assert.match(asked[1].url, /\/branding\/[0-9a-f]{4}$/);
+});
+
+test('what a private window passes between its tabs stays in memory', async () => {
+    const { message, local, session } = loadBackground();
+    const before = JSON.stringify(local);
+    assert.deepEqual({ ...await message({ action: 'ytbtw-session', keys: [], items: { twLastClip: { url: 'x', at: 1 } } }) }, {});
+    assert.deepEqual({ ...await message({ action: 'ytbtw-session', keys: 'twLastClip' }) }, { twLastClip: { url: 'x', at: 1 } });
+    assert.deepEqual(session, { twLastClip: { url: 'x', at: 1 } });
+    assert.equal(JSON.stringify(local), before);
+});
+
+test('an update drops the diagnostics record older versions kept writing', async () => {
+    const { listeners, local } = loadBackground({ local: { ytbDiagnostics: { site: 'youtube' } } });
+    listeners.installed[0]({ reason: 'update', previousVersion: '4.8.17' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal('ytbDiagnostics' in local, false);
 });

@@ -33,7 +33,7 @@
             <h1>YouTube/Twitch Enhancer</h1>
             <div class="sub">YouTube: blocked channels, hidden videos, keywords, and settings · <a href="twitch-options.html">Twitch settings →</a></div>
         </div>
-        <label class="toggle" title="Master switch — turns every feature on or off">
+        <label class="toggle" title="Master switch for every YouTube feature">
             <input type="checkbox" id="set-enabled">
             <span class="t-text"><b>Enabled</b></span>
         </label>
@@ -77,11 +77,11 @@
         </div>
     </div>
     <div class="twocol">
-        <div class="section">
+        <div class="section" data-ytb-title="Blocked channels">
             <h2>Blocked channels (<span id="ch-count">0</span>)</h2>
             <div class="list" id="channel-list"></div>
         </div>
-        <div class="section">
+        <div class="section" data-ytb-title="Hidden videos">
             <h2>Hidden videos (<span id="vid-count">0</span>)</h2>
             <div class="list" id="video-list"></div>
         </div>
@@ -126,6 +126,10 @@
         <label class="toggle">
             <input type="checkbox" id="set-blackout">
             <span class="t-text">Black out blocked channels<small>On a blocked channel's page or video, stop playback and hide the player/thumbnails behind a black panel (recommendations stay) — avoids loading a view.</small></span>
+        </label>
+        <label class="toggle">
+            <input type="checkbox" id="set-collabs">
+            <span class="t-text">Hide collaborations with blocked channels<small>Other channels' videos in which a blocked channel takes part. A blocked channel's own collaborations are always hidden.</small></span>
         </label>
         <label class="toggle">
             <input type="checkbox" id="set-quality">
@@ -196,6 +200,10 @@
             <span class="t-text">Keep autoplay off<small>Forces YouTube's up-next autoplay toggle off so the next video never starts by itself.</small></span>
         </label>
         <label class="toggle">
+            <input type="checkbox" id="set-origaudio">
+            <span class="t-text">Keep the original audio<small>Switches to a video's original language when YouTube starts it with a dub. An audio track you pick yourself stays.</small></span>
+        </label>
+        <label class="toggle">
             <input type="checkbox" id="set-expanddesc">
             <span class="t-text">Auto-expand description<small>Opens the "…more" description box on every video you watch.</small></span>
         </label>
@@ -223,6 +231,23 @@
             <input type="checkbox" id="set-paid">
             <span class="t-text">Hide paid videos<small>Videos badged "Pay to watch", "Buy or rent" or "Buy". Free-with-ads movies and shows stay visible.</small></span>
         </label>
+        <label class="toggle">
+            <input type="checkbox" id="set-live">
+            <span class="t-text">Hide live streams<small>Streams that are live now, on Home, Subscriptions, in search and in suggestions. Channel pages and playlists stay complete.</small></span>
+        </label>
+        <label class="toggle">
+            <input type="checkbox" id="set-upcoming">
+            <span class="t-text">Hide upcoming videos<small>Premieres and streams that have not started yet, in the same places.</small></span>
+        </label>
+        <div class="row">
+            <span class="grow">Hide videos shorter than this many minutes<br><small class="muted">In the same places. 0 = no limit.</small></span>
+            <input type="number" id="set-minlen" aria-label="Hide videos shorter than this many minutes" min="0" max="1440" step="1" style="width:80px;">
+        </div>
+        <div class="row">
+            <span class="grow">Hide videos longer than this many minutes<br><small class="muted">In the same places. 0 = no limit.</small></span>
+            <input type="number" id="set-maxlen" aria-label="Hide videos longer than this many minutes" min="0" max="1440" step="1" style="width:80px;">
+        </div>
+        <div class="status" id="length-note" role="status" aria-live="polite"></div>
         <label class="toggle">
             <input type="checkbox" id="set-news">
             <span class="t-text">Hide news &amp; topic shelves<small>Breaking-news rows and topic sections on Home (always hidden while "Remove Shorts" is on).</small></span>
@@ -318,7 +343,6 @@
             <button id="clear-btn" class="danger">🗑 Clear everything</button>
         </div>
         <input type="file" id="import-file" class="hidden-input" accept="application/json,.json">
-        <div class="status" id="status" role="status" aria-live="polite"></div>
         <div class="muted" style="margin-top:10px;font-size:12px;">
             Import merges into your current list (no duplicates). Settings are taken from the imported file when present.
         </div>
@@ -331,6 +355,8 @@
             <a class="kofi" href="https://ko-fi.com/carcer7378" target="_blank" rel="noopener"><span class="heart">♥</span> Support development on Ko-fi</a>
         </span>
     </div>
+
+    <div class="status page-status" id="status" role="status" aria-live="polite"></div>
 
     <script src="feature-core.js"></script>
     <script src="common.js"></script>

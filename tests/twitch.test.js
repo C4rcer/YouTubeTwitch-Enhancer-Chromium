@@ -7,7 +7,9 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const { NodeFilter, h, createDocument } = require('./mini-dom');
+const { fakeAudio } = require('./fake-audio');
 
+const AUDIO_PATH = path.join(__dirname, '..', 'src', 'player-audio.js');
 const TWITCH_PATH = path.join(__dirname, '..', 'src', 'twitch.js');
 
 // Loads twitch.js without init(): no storage load, observers or intervals.
@@ -97,6 +99,8 @@ function loadTwitch(options = {}) {
         setTwCompressor,
         ensureWheelListener,
         onPlayerWheel,
+        applyPlaybackProfile,
+        runAll: () => runAll(false),
         retire: retireInstance,
         // What a settings change from storage does.
         applySettings(input) { state.settings = Object.assign({}, DEFAULT_SETTINGS, input); rebuildDerived(); },
@@ -115,6 +119,7 @@ function loadTwitch(options = {}) {
     assert.match(source, marker, 'twitch test hook marker must stay stable');
     source = source.replace(marker, hook + '})();');
     vm.createContext(context);
+    vm.runInContext(fs.readFileSync(AUDIO_PATH, 'utf8'), context, { filename: AUDIO_PATH });
     vm.runInContext(source, context, { filename: TWITCH_PATH });
 
     function advance(ms) {
@@ -424,35 +429,6 @@ test('a hung emote provider holds back neither the others nor the round', async 
     assert.equal(tw.emoteRound().loaded, true);
 });
 
-// Web Audio stand-in that records which elements were routed through it.
-function fakeAudio() {
-    const routed = [];
-    const gains = [];
-    const node = () => ({ connect() {}, disconnect() {} });
-    const param = () => ({ value: 0 });
-    class AudioContext {
-        constructor() { this.state = 'running'; this.destination = node(); }
-        createMediaElementSource(element) {
-            routed.push(element);
-            // What a browser does that allows one source node per element.
-            if (element.sourceTaken) throw Object.assign(new Error('already connected'), { name: 'InvalidStateError' });
-            return node();
-        }
-        createGain() {
-            const gain = Object.assign(node(), { gain: { value: 1 } });
-            gains.push(gain);
-            return gain;
-        }
-        createDynamicsCompressor() {
-            return Object.assign(node(), {
-                threshold: param(), knee: param(), ratio: param(), attack: param(), release: param()
-            });
-        }
-        resume() { return Promise.resolve(); }
-    }
-    return { AudioContext, routed, gains };
-}
-
 // A channel page at full volume, with the boost slider already in the player.
 function boostPage(mark, saved) {
     const video = Object.assign(h('video', mark.attrs || {}), { volume: 1, muted: false }, mark.props);
@@ -471,7 +447,18 @@ function boostPage(mark, saved) {
         const el = tw.document.getElementById('ytbtw-toast');
         return el ? el.textContent : '';
     };
-    return { tw, video, wrap, input, label, toast, routed: audio.routed, gains: audio.gains };
+    const container = video.parentElement;
+    const fire = (type, target) => tw.document.dispatchEvent({ type, target: target || video });
+    // Twitch changes the volume: the element first, then its event.
+    const twitchSets = props => {
+        Object.assign(tw.document.querySelector('video'), props);
+        fire('volumechange');
+        tw.updateBoostUI();
+    };
+    return {
+        tw, video, container, wrap, input, label, toast, audio, fire, twitchSets, routed: audio.routed,
+        heard: v => audio.level(v || video)
+    };
 }
 
 // Firefox routes an element a second time without complaint, and both graphs
@@ -487,12 +474,173 @@ const ROUTED_ELSEWHERE = [
         'needs a page reload', 'reload']
 ];
 
+test('a saved Twitch boost and compressor are on when the stream starts, not at the first click', () => {
+    const page = boostPage({}, { twVolumeBoost: 2, twCompressorOn: true });
+    page.fire('playing');
+    assert.equal(page.heard(), 2);
+    assert.equal(page.audio.compressed(page.video), true);
+    page.fire('pointerdown', page.container);
+    assert.equal(page.heard(), 2);
+    assert.equal(page.routed.length, 1);
+});
+
+test('a saved Twitch boost outlives a muted start and a player that starts at 50%', () => {
+    // Seen live 2026-12-23, signed out: Twitch builds the player at 100%, puts
+    // its own level on it, then mutes it at 0 while the browser blocks sound.
+    const page = boostPage({}, { twVolumeBoost: 2 });
+    page.twitchSets({ volume: 0.5 });
+    page.twitchSets({ volume: 0.5, muted: true });
+    page.twitchSets({ volume: 0, muted: true });
+    page.fire('playing');
+    assert.equal(page.tw.getSettings().twVolumeBoost, 2, 'it was deleted on every page load');
+    assert.equal(page.tw.saved.length, 0);
+    assert.equal(page.wrap.classList.contains('ytbtw-hide'), true, 'no slider below 100%');
+
+    page.twitchSets({ volume: 0.5, muted: false });
+    assert.equal(page.heard(), 1, 'the boost rests while Twitch is below 100%');
+    page.twitchSets({ volume: 1 });
+    assert.equal(page.heard(), 2, 'Twitch is back at 100% by itself');
+    assert.equal(page.label.textContent, '200%');
+});
+
+test('turning Twitch down by hand still switches the boost off', async () => {
+    for (const how of ['slider', 'ArrowDown', 'ArrowLeft', 'PageDown', 'Home']) {
+        const page = boostPage({}, { twVolumeBoost: 2 });
+        const slider = Object.assign(h('input', { 'data-a-target': 'player-volume-slider' }), { type: 'range' });
+        page.container.parentElement.append(h('div', {}, h('div', { class: 'cell' }, slider)));
+        page.fire('playing');
+        assert.equal(page.heard(), 2);
+
+        if (how === 'slider') page.fire('pointerdown', slider);
+        else page.tw.document.dispatchEvent({ type: 'keydown', key: how, target: slider });
+        page.twitchSets({ volume: 0.9 });
+        page.fire('pointerup');
+        await flush();
+        assert.equal(page.tw.getSettings().twVolumeBoost, 1, how);
+        assert.equal(page.tw.saved.at(-1).data.settings.twVolumeBoost, 1, how);
+        page.twitchSets({ volume: 1 });
+        assert.equal(page.heard(), 1, 'and it does not come back at 100%');
+    }
+});
+
+test('a hand on the volume of a resting boost takes the boost away instead of jumping to it', () => {
+    const page = boostPage({}, { twVolumeBoost: 3 });
+    page.fire('playing');
+    page.twitchSets({ volume: 0.5 });
+    assert.equal(page.tw.getSettings().twVolumeBoost, 3);
+    page.tw.document.dispatchEvent({ type: 'keydown', key: 'ArrowUp', target: page.container });
+    page.twitchSets({ volume: 1 });
+    assert.equal(page.heard(), 1, 'from 50% to 100%, not to 300%');
+    assert.equal(page.tw.getSettings().twVolumeBoost, 1);
+});
+
+test('with the Twitch features switched off, turning Twitch down leaves the saved boost alone', () => {
+    const page = boostPage({}, { twVolumeBoost: 3, twEnabled: false });
+    page.fire('playing');
+    page.tw.document.dispatchEvent({ type: 'keydown', key: 'ArrowDown', target: page.container });
+    page.twitchSets({ volume: 0.6 });
+    assert.equal(page.tw.getSettings().twVolumeBoost, 3);
+    assert.equal(page.tw.saved.length, 0);
+});
+
+test('scrolling the page with the keys is not a hand on the volume', () => {
+    for (const volume of [0.5, 1]) {
+        const page = boostPage({}, { twVolumeBoost: 2 });
+        page.fire('playing');
+        page.twitchSets({ volume });
+        for (const key of ['ArrowDown', 'PageDown', 'End', 'ArrowUp']) {
+            page.tw.document.dispatchEvent({ type: 'keydown', key, target: page.tw.document.body });
+            page.tw.updateBoostUI();        // the regular pass, and any other event
+            assert.equal(page.tw.getSettings().twVolumeBoost, 2, key + ' at ' + volume);
+        }
+        page.tw.advance(2000);
+        page.twitchSets({ volume: 1 });
+        assert.equal(page.heard(), 2);
+    }
+});
+
+test('typing in chat with the arrow keys is not a hand on the volume', () => {
+    const page = boostPage({}, { twVolumeBoost: 2 });
+    page.fire('playing');
+    const chat = Object.assign(h('div'), { isContentEditable: true });
+    page.tw.document.dispatchEvent({ type: 'keydown', key: 'ArrowUp', target: chat });
+    page.twitchSets({ volume: 0.5 });
+    assert.equal(page.tw.getSettings().twVolumeBoost, 2);
+});
+
+test('a new channel\'s player gets the boost and the compressor too', () => {
+    const page = boostPage({}, { twVolumeBoost: 2, twCompressorOn: true });
+    page.fire('playing');
+    const next = Object.assign(h('video'), { volume: 1, muted: false });
+    page.video.remove();
+    page.container.append(next);
+    page.fire('playing', next);
+    assert.equal(page.heard(next), 2, 'Twitch builds a new <video> when the channel changes');
+    assert.equal(page.audio.compressed(next), true);
+    assert.equal(page.audio.contexts.length, 1);
+});
+
+test('a boost changed in another Twitch tab changes the sound here, not only the label', () => {
+    const page = boostPage({}, { twVolumeBoost: 2 });
+    page.fire('playing');
+    page.tw.configure({ twVolumeBoost: 3 });
+    page.tw.runAll();
+    assert.equal(page.heard(), 3);
+});
+
+test('a channel profile\'s boost ends with its channel and is never saved', () => {
+    const page = boostPage({ props: { volume: 0.5 } });
+    page.fire('playing');
+    page.tw.applyPlaybackProfile({ site: 'twitch', volumeBoost: 2 });
+    assert.equal(page.heard(), 2, 'on top of any level of Twitch\'s own');
+    page.tw.runAll();
+    assert.equal(page.heard(), 2, 'the regular pass leaves it alone');
+
+    page.tw.applyPlaybackProfile({ site: 'twitch', volumeBoost: null });
+    assert.equal(page.heard(), 1, 'the next channel has no profile boost');
+    assert.equal(page.tw.getSettings().twVolumeBoost, 1);
+    assert.equal(page.tw.saved.length, 0);
+});
+
+test('with Twitch features switched off no boost starts, and a running one ends', () => {
+    const off = boostPage({}, { twEnabled: false, twVolumeBoost: 2, twCompressorOn: true });
+    off.fire('playing');
+    off.fire('pointerdown', off.container);
+    assert.equal(off.routed.length, 0);
+
+    const page = boostPage({}, { twVolumeBoost: 2, twCompressorOn: true });
+    page.fire('playing');
+    page.tw.getSettings().twEnabled = false;
+    page.tw.runAll();
+    assert.equal(page.heard(), 1);
+    assert.equal(page.audio.compressed(page.video), false);
+    assert.equal(page.tw.document.getElementById('ytbtw-boost'), null, 'its slider goes too');
+});
+
+test('a volume shortcut steps an active Twitch boost and saves it once', async () => {
+    const page = boostPage({}, { twVolumeBoost: 1.1 });
+    page.fire('playing');
+    const step = by => {
+        const detail = { site: 'twitch', step: by, percent: null };
+        page.tw.document.dispatchEvent({ type: 'ytb-volume-step', detail });
+        return detail.percent;
+    };
+    assert.equal(step(-5), 105);
+    assert.equal(step(-5), 100);
+    assert.equal(page.heard(), 1);
+    assert.equal(step(-5), null, 'without a boost the step is Twitch\'s own');
+    page.tw.advance(500);
+    await flush();
+    assert.equal(page.tw.saved.length, 1);
+    assert.equal(page.tw.saved[0].data.settings.twVolumeBoost, 1);
+});
+
 test('the Twitch volume boost routes a free player once and marks it', () => {
     const page = boostPage({});
     page.tw.setVolumeBoost(2, false);
     page.tw.setVolumeBoost(2.5, false);
     assert.equal(page.routed.length, 1);
-    assert.equal(page.gains[0].gain.value, 2.5);
+    assert.equal(page.heard(), 2.5);
     assert.ok(page.video.dataset.ytbBoostWired, 'the marker Forte looks for, as on YouTube');
     assert.equal(page.video.dataset.ytbBoostWired, page.tw.instanceId);
     assert.equal(page.toast(), '');
@@ -614,7 +762,7 @@ function wheelPage(options = {}) {
     };
     return {
         tw, video, slider, sliderEvents, player, surface, menu, chatOverlay, scroller, wheel, shown, toast,
-        routed: audio.routed, gains: audio.gains
+        routed: audio.routed, heard: () => audio.level(video)
     };
 }
 
@@ -648,7 +796,7 @@ test('the wheel carries on past 100% into the boost, and back down through it', 
     page.wheel('up');
     assert.equal(page.tw.getSettings().twVolumeBoost, 1.1);
     assert.equal(page.routed.length, 1);
-    assert.equal(page.gains[0].gain.value, 1.1);
+    assert.equal(page.heard(), 1.1);
     assert.deepEqual(page.sliderEvents, [], 'Twitch\'s slider stays at its 100%');
     assert.equal(page.shown(), '🔊 110%');
 
@@ -662,7 +810,7 @@ test('the wheel carries on past 100% into the boost, and back down through it', 
     page.wheel('down');
     page.wheel('down');
     assert.equal(page.tw.getSettings().twVolumeBoost, 1);
-    assert.equal(page.gains[0].gain.value, 1);
+    assert.equal(page.heard(), 1);
     assert.equal(page.video.volume, 1);
     assert.equal(page.shown(), '🔊 100%');
 
@@ -833,4 +981,34 @@ test('extension overlays let the mouse through only when scroll volume is told t
         tw.applySettings(Object.assign({ twWheelOverExtensions: true }, off));
         assert.equal(style(), null, JSON.stringify(off));
     }
+});
+
+test('a resting boost stays while Twitch is moved below 100%: another tab may be using it', () => {
+    for (const how of ['slider', 'ArrowUp']) {
+        const page = boostPage({}, { twVolumeBoost: 2 });
+        const slider = Object.assign(h('input', { 'data-a-target': 'player-volume-slider' }), { type: 'range' });
+        page.container.parentElement.append(h('div', {}, h('div', { class: 'cell' }, slider)));
+        page.fire('playing');
+        page.twitchSets({ volume: 0.5 });
+        for (const volume of [0.6, 0.4]) {
+            if (how === 'slider') page.fire('pointerdown', slider);
+            else page.tw.document.dispatchEvent({ type: 'keydown', key: how, target: slider });
+            page.twitchSets({ volume });
+            page.fire('pointerup');
+            assert.equal(page.tw.getSettings().twVolumeBoost, 2, how + ' to ' + volume);
+        }
+    }
+});
+
+test('the level Twitch puts on a new player is not a hand on the volume, whatever key was pressed', () => {
+    const page = boostPage({ props: { currentTime: 0 } }, { twVolumeBoost: 2 });
+    page.fire('playing');
+    page.tw.document.dispatchEvent({ type: 'keydown', key: 'ArrowDown', target: page.tw.document.body });
+    page.twitchSets({ volume: 0.5 });
+    assert.equal(page.tw.getSettings().twVolumeBoost, 2);
+    page.video.currentTime = 3;
+    page.twitchSets({ volume: 1 });
+    page.tw.document.dispatchEvent({ type: 'keydown', key: 'ArrowDown', target: page.container });
+    page.twitchSets({ volume: 0.9 });
+    assert.equal(page.tw.getSettings().twVolumeBoost, 1, 'and while it plays the key counts');
 });

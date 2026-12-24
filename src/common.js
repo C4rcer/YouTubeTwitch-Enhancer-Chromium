@@ -34,6 +34,11 @@ const YTB = (function () {
         hideNewsShelves: false,
         hideMembersOnly: false,      // off by default: people may be members on some channels
         hidePaidVideos: false,       // off by default: hide Pay-to-watch / Buy-or-rent tiles
+        hideCollabs: false,          // others' videos in which a blocked channel takes part
+        hideLive: false,             // streams that are live now, in feeds and search
+        hideUpcoming: false,         // premieres and streams that have not started
+        minVideoMinutes: 0,          // hide shorter videos in feeds and search (0 = off)
+        maxVideoMinutes: 0,          // hide longer ones (0 = off)
         syncBlockLists: false,       // mirror block lists via the browser's own sync
         volumeBoost: 1,
         wheelVolume: true,
@@ -47,6 +52,7 @@ const YTB = (function () {
         ytNoPauseDialog: true,       // auto-dismiss "Video paused. Continue watching?"
         ytDisableAutoplay: false,    // keep YouTube's up-next autoplay toggle off
         ytAutoExpandDesc: false,     // auto-expand the watch-page description
+        ytOriginalAudio: false,      // the original sound instead of YouTube's dub
         ytTranscriptWorkspace: true, // local transcript/chapter dock on watch pages
         ytCollectionsEnabled: true,  // local collection filter on Subscriptions
         // ---- Community data (opt-in; all off by default) ----
@@ -116,13 +122,30 @@ const YTB = (function () {
         recentActionsEnabled: true
     };
 
+    // Long enough for any pattern worth typing. Whatever is longer is left out
+    // whole: a pattern that was cut short never matches, without a word.
+    const MAX_KEYWORD = 2000;
+
     function cleanKeywords(arr) {
         if (!Array.isArray(arr)) return [];
         return [...new Set(
             arr.filter(k => typeof k === 'string')
-               .map(k => k.trim().slice(0, 200))
-               .filter(Boolean)
+               .map(k => k.trim())
+               .filter(k => k && k.length <= MAX_KEYWORD)
         )];
+    }
+
+    // Channel and category entries: { ...fields, addedAt }. A file from
+    // elsewhere can hold anything, and one name that is a number would stop
+    // the lists and both site scripts.
+    function cleanEntries(list, fields) {
+        if (!Array.isArray(list)) return [];
+        const isText = value => value == null || typeof value === 'string';
+        return list
+            .filter(c => c && fields.some(field => c[field]) && fields.every(field => isText(c[field])))
+            .map(c => Object.assign(
+                Object.fromEntries(fields.map(field => [field, c[field] || ''])),
+                { addedAt: Number(c.addedAt) || Date.now() }));
     }
 
     function clampInt(v, min, max, def) {
@@ -144,19 +167,13 @@ const YTB = (function () {
     }
 
     // { channelKey: rate } map for per-channel playback speed. Bounded so a
-    // long-lived install can't grow storage without limit.
+    // long-lived install can't grow storage without limit; the newest stay
+    // (content.js puts a changed one last).
     function cleanSpeedMap(obj) {
         if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
-        const out = {};
-        let n = 0;
-        for (const k of Object.keys(obj)) {
-            if (typeof k !== 'string' || !k) continue;
-            const r = clampSpeed(obj[k]);
-            if (r === 1) continue;          // 1x entries carry no information
-            out[k.slice(0, 120)] = r;
-            if (++n >= 400) break;
-        }
-        return out;
+        return Object.fromEntries(Object.entries(obj).slice(-400)
+            .filter(([key]) => key)
+            .map(([key, rate]) => [key.slice(0, 120), clampSpeed(rate)]));
     }
 
     function normalize(d) {
@@ -164,6 +181,8 @@ const YTB = (function () {
         const settings = Object.assign({}, DEFAULT_SETTINGS, d.settings || {});
         settings.watchedThreshold = clampThreshold(settings.watchedThreshold);
         settings.volumeBoost = clampBoost(settings.volumeBoost);
+        settings.minVideoMinutes = clampInt(settings.minVideoMinutes, 0, 1440, 0);
+        settings.maxVideoMinutes = clampInt(settings.maxVideoMinutes, 0, 1440, 0);
         settings.twChatLineLimit = clampInt(settings.twChatLineLimit, 0, 1000, 0);
         settings.twChatBatchMs = clampInt(settings.twChatBatchMs, 0, 2000, 0);
         settings.twSmoothScrollMs = clampInt(settings.twSmoothScrollMs, 0, 1000, 0);
@@ -193,54 +212,24 @@ const YTB = (function () {
             };
         return {
             ...featureData,
-            hiddenVideoIds: Array.isArray(d.hiddenVideoIds) ? [...new Set(d.hiddenVideoIds)] : [],
-            blockedChannels: Array.isArray(d.blockedChannels)
-                ? d.blockedChannels
-                    .filter(c => c && (c.handle || c.channelId || c.name))
-                    .map(c => ({
-                        name: c.name || '',
-                        handle: c.handle || '',
-                        channelId: c.channelId || '',
-                        addedAt: c.addedAt || Date.now()
-                    }))
-                : [],
+            hiddenVideoIds: Array.isArray(d.hiddenVideoIds)
+                ? [...new Set(d.hiddenVideoIds.filter(id => id && typeof id === 'string'))] : [],
+            blockedChannels: cleanEntries(d.blockedChannels, ['name', 'handle', 'channelId']),
             blockedKeywords: cleanKeywords(d.blockedKeywords),
             // Channels the user never wants SponsorBlock to auto-skip on
             // (segments are still shown, just not skipped). Same shape as
             // blockedChannels.
-            sbWhitelist: Array.isArray(d.sbWhitelist)
-                ? d.sbWhitelist
-                    .filter(c => c && (c.handle || c.channelId || c.name))
-                    .map(c => ({
-                        name: c.name || '',
-                        handle: c.handle || '',
-                        channelId: c.channelId || '',
-                        addedAt: c.addedAt || Date.now()
-                    }))
-                : [],
-            twitchBlockedChannels: Array.isArray(d.twitchBlockedChannels)
-                ? d.twitchBlockedChannels
-                    .filter(c => c && (c.login || c.name))
-                    .map(c => ({
-                        login: (c.login || '').toLowerCase(),
-                        name: c.name || '',
-                        addedAt: c.addedAt || Date.now()
-                    }))
-                : [],
-            twitchBlockedCategories: Array.isArray(d.twitchBlockedCategories)
-                ? d.twitchBlockedCategories
-                    .filter(c => c && (c.slug || c.name))
-                    .map(c => ({
-                        slug: (c.slug || '').toLowerCase(),
-                        name: c.name || '',
-                        addedAt: c.addedAt || Date.now()
-                    }))
-                : [],
+            sbWhitelist: cleanEntries(d.sbWhitelist, ['name', 'handle', 'channelId']),
+            twitchBlockedChannels: cleanEntries(d.twitchBlockedChannels, ['login', 'name'])
+                .map(c => Object.assign(c, { login: c.login.toLowerCase() })),
+            twitchBlockedCategories: cleanEntries(d.twitchBlockedCategories, ['slug', 'name'])
+                .map(c => Object.assign(c, { slug: c.slug.toLowerCase() })),
             twitchBlockedKeywords: cleanKeywords(d.twitchBlockedKeywords),
             twitchBlockedTags: cleanKeywords(d.twitchBlockedTags),
             twitchHighlightKeywords: cleanKeywords(d.twitchHighlightKeywords),
             twitchChatBlockKeywords: cleanKeywords(d.twitchChatBlockKeywords),
-            twitchChatBlockUsers: cleanKeywords(d.twitchChatBlockUsers).map(u => u.toLowerCase()),
+            twitchChatBlockUsers: cleanKeywords(d.twitchChatBlockUsers)
+                .map(u => u.replace(/^@/, '').toLowerCase()).filter(Boolean),
             ytCommentKeywords: cleanKeywords(d.ytCommentKeywords),
             ytChannelSpeeds: cleanSpeedMap(d.ytChannelSpeeds),
             settings
@@ -319,10 +308,18 @@ const YTB = (function () {
         if (!str) return null;
         const idM = str.match(/channel\/(UC[\w-]+)/) || str.match(/^(UC[\w-]{20,})$/);
         if (idM) return { channelId: idM[1], handle: '', name: '' };
-        const handleM = str.match(/@([\w.\-]+)/);
-        if (handleM) return { handle: handleM[1], channelId: '', name: '' };
+        const handle = YTBFeatures.handleFrom(str);
+        if (handle) return { handle, channelId: '', name: '' };
+        // Any other address (an old /c/ or /user/ one, a video): as a name it
+        // would never match anything.
+        if (IS_ADDRESS.test(str)) return null;
         return { name: str, handle: '', channelId: '' };
     }
+
+    const IS_ADDRESS = /^https?:\/\/|\b(?:youtube\.com|youtu\.be)\//i;
+    const channelInputError = str => IS_ADDRESS.test(str || '')
+        ? 'That address has no @handle or channel ID. Open the channel on YouTube and copy its address.'
+        : 'Enter a channel handle, URL, ID, or name.';
 
     function sameChannel(a, b) {
         if (a.channelId && b.channelId) return a.channelId === b.channelId;
@@ -330,6 +327,7 @@ const YTB = (function () {
         if (a.name && b.name) return a.name.toLowerCase().trim() === b.name.toLowerCase().trim();
         return false;
     }
+    sameChannel.fields = ['channelId', 'handle', 'name'];
 
     // Adds to data.blockedChannels (mutates). Returns true if newly added.
     function addChannel(data, info) {
@@ -393,16 +391,20 @@ const YTB = (function () {
             .replace(/^-+|-+$/g, '');
     }
 
+    function decoded(part) {
+        try { return decodeURIComponent(part); } catch (e) { return part; }
+    }
+
     // Category URL (/directory/category/<slug> or legacy /directory/game/<name>)
     // or a plain category name -> { slug, name }.
     function parseTwitchCategoryInput(str) {
         str = (str || '').trim();
         if (!str) return null;
         const catM = str.match(/\/directory\/category\/([^/?#]+)/i);
-        if (catM) return { slug: decodeURIComponent(catM[1]).toLowerCase(), name: '' };
+        if (catM) return { slug: decoded(catM[1]).toLowerCase(), name: '' };
         const gameM = str.match(/\/directory\/game\/([^/?#]+)/i);
         if (gameM) {
-            const name = decodeURIComponent(gameM[1]);
+            const name = decoded(gameM[1]);
             return { slug: slugifyTwitchCategory(name), name };
         }
         if (/twitch\.tv/i.test(str)) return null;   // some other twitch URL, not a category
@@ -415,11 +417,14 @@ const YTB = (function () {
         return false;
     }
 
+    sameTwitchChannel.fields = ['login', 'name'];
+
     function sameTwitchCategory(a, b) {
         if (a.slug && b.slug) return a.slug === b.slug;
         if (a.name && b.name) return a.name.toLowerCase().trim() === b.name.toLowerCase().trim();
         return false;
     }
+    sameTwitchCategory.fields = ['slug', 'name'];
 
     function addTwitchChannel(data, info) {
         if (!info || !info.login) return false;
@@ -448,6 +453,20 @@ const YTB = (function () {
     function twitchCategoryLabel(c) { return c.name || c.slug; }
     function twitchCategoryUrl(c) { return 'https://www.twitch.tv/directory/category/' + (c.slug || slugifyTwitchCategory(c.name)); }
 
+    // list.some(item => same(item, entry)) without walking the whole list for
+    // every entry: two can only be the same when one of same.fields agrees.
+    function finder(list, same) {
+        const groups = new Map();
+        const keys = entry => same.fields.filter(field => entry[field])
+            .map(field => field + ':' + entry[field].toLowerCase().trim());
+        const add = entry => keys(entry).forEach(key => {
+            if (groups.has(key)) groups.get(key).push(entry);
+            else groups.set(key, [entry]);
+        });
+        list.forEach(add);
+        return { add, has: entry => keys(entry).some(key => (groups.get(key) || []).some(item => same(item, entry))) };
+    }
+
     // Merge an imported payload into current data (union of lists).
     function mergeImport(current, incoming) {
         const out = normalize(current);
@@ -458,12 +477,18 @@ const YTB = (function () {
             if (!vids.has(v)) { vids.add(v); addedVideos++; }
         }
         out.hiddenVideoIds = [...vids];
-        for (const c of inc.blockedChannels) {
-            if (!out.blockedChannels.some(x => sameChannel(x, c))) {
-                out.blockedChannels.push(c);
-                addedChannels++;
+        const addMissing = (field, same) => {
+            const known = finder(out[field], same);
+            let added = 0;
+            for (const entry of inc[field]) {
+                if (known.has(entry)) continue;
+                known.add(entry);
+                out[field].push(entry);
+                added++;
             }
-        }
+            return added;
+        };
+        addedChannels += addMissing('blockedChannels', sameChannel);
         const kws = new Set(out.blockedKeywords);
         for (const k of inc.blockedKeywords) {
             if (!kws.has(k)) { kws.add(k); addedKeywords++; }
@@ -471,21 +496,9 @@ const YTB = (function () {
         out.blockedKeywords = [...kws];
         // SponsorBlock whitelist: union by channel identity (not counted in
         // the "channels" tally, which refers to blocked channels).
-        for (const c of inc.sbWhitelist) {
-            if (!out.sbWhitelist.some(x => sameChannel(x, c))) out.sbWhitelist.push(c);
-        }
-        for (const c of inc.twitchBlockedChannels) {
-            if (!out.twitchBlockedChannels.some(x => sameTwitchChannel(x, c))) {
-                out.twitchBlockedChannels.push(c);
-                addedChannels++;
-            }
-        }
-        for (const c of inc.twitchBlockedCategories) {
-            if (!out.twitchBlockedCategories.some(x => sameTwitchCategory(x, c))) {
-                out.twitchBlockedCategories.push(c);
-                addedChannels++;
-            }
-        }
+        addMissing('sbWhitelist', sameChannel);
+        addedChannels += addMissing('twitchBlockedChannels', sameTwitchChannel);
+        addedChannels += addMissing('twitchBlockedCategories', sameTwitchCategory);
         const twKws = new Set(out.twitchBlockedKeywords);
         for (const k of inc.twitchBlockedKeywords) {
             if (!twKws.has(k)) { twKws.add(k); addedKeywords++; }
@@ -628,6 +641,56 @@ const YTB = (function () {
         });
     }
 
+    /* ---- shared by the popup and both settings pages ---- */
+
+    // For a list that is built again from scratch: ticks, scroll position and
+    // keyboard focus stay with their row (rows are known by data-key). When
+    // the focused row is gone, the one that took its place gets the focus.
+    function keepPlace(list, rebuild, fallback) {
+        const controls = row => [...row.querySelectorAll('a, button, input')];
+        const boxes = () => [...list.children]
+            .map(row => ({ key: row.dataset.key, box: row.querySelector('input.sel') })).filter(item => item.box);
+        const ticked = new Set(boxes().filter(item => item.box.checked).map(item => item.key));
+        const top = list.scrollTop;
+        const focused = document.activeElement;
+        const before = [...list.children];
+        const index = focused && focused !== list && list.contains(focused)
+            ? before.findIndex(row => row.contains(focused)) : -1;
+        const control = index < 0 ? -1 : controls(before[index]).indexOf(focused);
+        rebuild();
+        boxes().forEach(item => { item.box.checked = ticked.has(item.key); });
+        list.scrollTop = top;
+        if (index < 0) return;
+        const rows = [...list.children].filter(row => controls(row).length);
+        const row = rows.find(item => item.dataset.key === before[index].dataset.key) ||
+            rows[Math.min(index, rows.length - 1)];
+        const own = row ? controls(row) : [];
+        const usable = own.filter(item => !item.disabled);
+        const target = usable.includes(own[control]) ? own[control] : usable[usable.length - 1] || fallback;
+        if (target) target.focus();
+    }
+
+    // Firefox for Android has storage.sync, but never exchanges it.
+    const NO_SYNC_ON_ANDROID = 'Firefox for Android does not sync add-on data, so this has no effect on this device.';
+    const isAndroid = () => Promise.resolve(api.runtime.getPlatformInfo())
+        .then(info => info.os === 'android').catch(() => false);
+
+    // Shows `value` unless the field already shows it, so that a save made
+    // elsewhere can't wipe a half-typed number.
+    function showValue(field, value) {
+        if (field._shown === value) return;
+        field._shown = value;
+        field.value = value;
+    }
+
+    // A message that goes away by itself, however soon the next one follows.
+    function say(element, message, isError, ms) {
+        element.textContent = message || '';
+        element.classList.toggle('err', !!isError);
+        clearTimeout(element._timer);
+        if (message && ms) element._timer = setTimeout(() => say(element, ''), ms);
+    }
+
     function exportFilename() {
         return 'youtube-blocklist-' + new Date().toISOString().slice(0, 10) + '.json';
     }
@@ -646,14 +709,16 @@ const YTB = (function () {
 
     return {
         DEFAULT_SETTINGS,
+        MAX_KEYWORD,
         normalize, clampThreshold, clampBoost, clampInt, clampFloat, clampSpeed, cleanKeywords,
         load, save, onChanged,
-        parseChannelInput, sameChannel, addChannel, addWhitelistChannel,
+        parseChannelInput, channelInputError, sameChannel, addChannel, addWhitelistChannel,
         channelLabel, channelUrl,
         parseTwitchChannelInput, parseTwitchCategoryInput, slugifyTwitchCategory,
         sameTwitchChannel, sameTwitchCategory, addTwitchChannel, addTwitchCategory,
         twitchChannelLabel, twitchChannelUrl, twitchCategoryLabel, twitchCategoryUrl,
-        mergeImport, isValidPayload,
+        finder, mergeImport, isValidPayload,
+        keepPlace, showValue, say, isAndroid, NO_SYNC_ON_ANDROID,
         exportFilename, downloadJson
     };
 })();

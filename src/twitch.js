@@ -88,7 +88,10 @@
      * page localStorage (key below, written in applyConfig) and read back
      * synchronously by src/page-twitch.js, which runs in the page's MAIN
      * world at document_start and patches WebSocket.prototype.send there —
-     * the page's WebSocket is out of reach from this isolated world.
+     * the page's WebSocket is out of reach from this isolated world. The
+     * mirror only follows while a Twitch page is open, so init() tells that
+     * script the setting as well: Twitch connects to chat after its own
+     * scripts have loaded.
      * ================================================================== */
     const ANON_LS_KEY = 'ytbtw-anon';
 
@@ -169,20 +172,25 @@
             : [];
     }
 
+    // An imported file can hold anything: only text names a channel or category.
+    function cleanEntries(list, id) {
+        const isText = v => v == null || typeof v === 'string';
+        return Array.isArray(list)
+            ? list.filter(c => c && (c[id] || c.name) && isText(c[id]) && isText(c.name))
+            : [];
+    }
+
     function normalize(d) {
         d = d || {};
         return {
-            twitchBlockedChannels: Array.isArray(d.twitchBlockedChannels)
-                ? d.twitchBlockedChannels.filter(c => c && (c.login || c.name))
-                : [],
-            twitchBlockedCategories: Array.isArray(d.twitchBlockedCategories)
-                ? d.twitchBlockedCategories.filter(c => c && (c.slug || c.name))
-                : [],
+            twitchBlockedChannels: cleanEntries(d.twitchBlockedChannels, 'login'),
+            twitchBlockedCategories: cleanEntries(d.twitchBlockedCategories, 'slug'),
             twitchBlockedKeywords: cleanList(d.twitchBlockedKeywords),
             twitchBlockedTags: cleanList(d.twitchBlockedTags),
             twitchHighlightKeywords: cleanList(d.twitchHighlightKeywords),
             twitchChatBlockKeywords: cleanList(d.twitchChatBlockKeywords),
-            twitchChatBlockUsers: cleanList(d.twitchChatBlockUsers).map(u => u.toLowerCase()),
+            twitchChatBlockUsers: cleanList(d.twitchChatBlockUsers)
+                .map(u => u.replace(/^@/, '').toLowerCase()).filter(Boolean),
             inputBindings: d.inputBindings && typeof d.inputBindings === 'object'
                 ? d.inputBindings : {},
             settings: Object.assign({}, DEFAULT_SETTINGS, d.settings || {})
@@ -197,7 +205,8 @@
             const m = k.match(/^\/(.+)\/([a-z]*)$/i);
             if (m) {
                 try {
-                    const re = new RegExp(m[1], m[2].includes('i') ? m[2] : m[2] + 'i');
+                    // g and y make test() continue after the last match: drop them.
+                    const re = new RegExp(m[1], m[2].replace(/[giy]/gi, '') + 'i');
                     out.push(t => re.test(t));
                     continue;
                 } catch (e) { /* fall through to substring */ }
@@ -216,10 +225,14 @@
         chatCfgVersion++;
     }
 
-    function rebuildDerived() {
-        settings = Object.assign({}, DEFAULT_SETTINGS, state.settings);
+    function refreshInputActions() {
         sharedInputActionsEnabled = typeof YTBFeatures !== 'undefined' &&
             YTBFeatures.normalizeInputBindings(state.inputBindings).twitch.enabled;
+    }
+
+    function rebuildDerived() {
+        settings = Object.assign({}, DEFAULT_SETTINGS, state.settings);
+        refreshInputActions();
         filterConfigVersion++;
         articleCache = new WeakMap();
         categoryCardCache = new WeakMap();
@@ -260,14 +273,46 @@
         applyCss('ytbtw-ext-passthrough', on && settings.twWheelVolume && settings.twWheelOverExtensions,
             '.extensions-video-overlay-size-container iframe { pointer-events: none !important; }');
         applyQualityPin();
-        // Mirror the anonymous-chat toggle into page localStorage so the
-        // synchronous boot shim can read it on the NEXT page load.
-        try {
+        // Mirror the anonymous-chat toggle into page localStorage, where
+        // the NEXT page finds it before anything else has run. Not while
+        // the settings could not be read: the next page would chat with the login.
+        if (stateLoaded) try {
             if (on && settings.twAnonChat) localStorage.setItem(ANON_LS_KEY, '1');
             else localStorage.removeItem(ANON_LS_KEY);
         } catch (e) { /* ignore */ }
         // Chat / extension hiding changes the layout; let the player re-measure.
         try { window.dispatchEvent(new Event('resize')); } catch (e) { /* ignore */ }
+    }
+
+    // False until the stored record has been read. What this page holds before
+    // that is empty, and must not be written over the user's lists.
+    let stateLoaded = false;
+
+    async function readStored() {
+        for (let tries = 1; ; tries++) {
+            try {
+                return (await api.storage.local.get(STORAGE_KEY))[STORAGE_KEY];
+            } catch (e) {
+                if (tries === 3) throw e;
+                await new Promise(resolve => setTimeout(resolve, 250 * tries));
+            }
+        }
+    }
+
+    // The read at page start failed: take the record as it is stored now, with
+    // what was blocked here since on top.
+    function adoptStored(full) {
+        const own = state;
+        state = normalize(full);
+        for (const [field, id] of [['twitchBlockedChannels', 'login'], ['twitchBlockedCategories', 'slug']]) {
+            const known = new Set(state[field].map(c => c[id]));
+            state[field].push(...own[field].filter(c => !known.has(c[id])));
+        }
+        // This page started from the defaults: what differs was changed here.
+        for (const [key, value] of Object.entries(own.settings)) {
+            if (value !== DEFAULT_SETTINGS[key]) state.settings[key] = value;
+        }
+        stateLoaded = true;
     }
 
     async function persist() {
@@ -276,6 +321,7 @@
         try {
             const stored = await api.storage.local.get(STORAGE_KEY);
             const full = stored[STORAGE_KEY] || {};
+            if (!stateLoaded) adoptStored(full);
             full.twitchBlockedChannels = state.twitchBlockedChannels;
             full.twitchBlockedCategories = state.twitchBlockedCategories;
             full.twitchBlockedKeywords = state.twitchBlockedKeywords;
@@ -286,6 +332,14 @@
             await api.storage.local.set({ [STORAGE_KEY]: full });
         } catch (e) {
             console.warn('[YT/Twitch Enhancer] Could not persist:', e);
+            if (!retired) {
+                toast(api.runtime && api.runtime.id ? 'Could not save that change'
+                    : 'The add-on was updated. Reload this page to use it again', '');
+            }
+        }
+        if (IS_CLIPS_HOST) {            // only the boost lives there: no cards, chat or player bar
+            settings = Object.assign({}, DEFAULT_SETTINGS, state.settings);
+            return;
         }
         rebuildDerived();
         runAll();
@@ -466,34 +520,59 @@
     function processCategoryCard(link, force) {
         if (!link || link.isConnected === false) return;
         const href = link.getAttribute('href') || '';
+        const name = blockedCatNames.size ? categoryLinkName(link, cellOf(link)).toLowerCase() : '';
         const cached = categoryCardCache.get(link);
         let hide;
-        if (!force && cached && cached.version === filterConfigVersion && cached.href === href) {
+        if (!force && cached && cached.version === filterConfigVersion &&
+                cached.href === href && cached.name === name) {
             hide = cached.hide;
         } else {
             const slug = catSlugFromHref(href);
-            hide = !!(slug && blockedCatSlugs.has(slug));
-            categoryCardCache.set(link, { version: filterConfigVersion, href, hide });
+            hide = !!(slug && blockedCatSlugs.has(slug)) || blockedCatNames.has(name);
+            categoryCardCache.set(link, { version: filterConfigVersion, href, name, hide });
         }
         setHidden(cellOf(link) || link.closest('.game-card'), hide);
         if (href) cardRecoveryQueue.delete(link);
         else cardRecoveryQueue.add(link);
     }
 
+    // A sidebar row links to the channel and names its category as text only
+    // (verified live 2026-12-23). An entry saved without a name is compared by
+    // the slug that name would get.
+    function sideNavCategory(card) {
+        if (!blockedCatNames.size && !blockedCatSlugs.size) return '';
+        const label = card.querySelector(
+            '[data-a-target="side-nav-card-metadata"] p[title]:not([data-a-target="side-nav-title"])');
+        if (label) return (label.getAttribute('title') || '').trim().toLowerCase();
+        // Folded, a row only says "Live, Just Chatting", to screen readers.
+        const spoken = card.querySelector('a.side-nav-card > p');
+        const parts = spoken && spoken.textContent.match(/^[^,\u3001\uff0c]*[,\u3001\uff0c]\s*(.+)$/);
+        return parts ? parts[1].trim().toLowerCase() : '';
+    }
+
+    function categoryNameBlocked(name) {
+        if (!name) return false;
+        const slug = name.normalize('NFD').replace(/[\u0300-\u036f'’.]/g, '')
+            .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+        return blockedCatNames.has(name) || !!(slug && blockedCatSlugs.has(slug));
+    }
+
     function processSideNavCard(card, force) {
         if (!card || card.isConnected === false) return;
         const anchor = card.matches('a[href]') ? card : card.querySelector('a[href]');
         const href = anchor && anchor.getAttribute('href') || '';
+        const category = sideNavCategory(card);
         const cached = sideNavCache.get(card);
         let hide;
-        if (!force && cached && cached.version === filterConfigVersion && cached.href === href) {
+        if (!force && cached && cached.version === filterConfigVersion &&
+                cached.href === href && cached.category === category) {
             hide = cached.hide;
         } else {
             const login = loginFromHref(href);
             const slug = catSlugFromHref(href);
             hide = !!((login && blockedLogins.has(login)) ||
-                (slug && blockedCatSlugs.has(slug)));
-            sideNavCache.set(card, { version: filterConfigVersion, href, hide });
+                (slug && blockedCatSlugs.has(slug)) || categoryNameBlocked(category));
+            sideNavCache.set(card, { version: filterConfigVersion, href, category, hide });
         }
         const wrap = card.closest('.tw-transition') || card;
         setHidden(wrap, hide);
@@ -696,8 +775,10 @@
      * a background (inactive) tab; that tab's own instance claims and then
      * closes itself. The stream you're watching is never touched.
      * ================================================================== */
-    const IS_INVENTORY = !IS_CLIPS_HOST && !IS_MOBILE &&
-        location.pathname.startsWith('/drops/inventory');
+    // Asked every time: Twitch changes pages without reloading.
+    function onInventory() {
+        return !IS_CLIPS_HOST && !IS_MOBILE && location.pathname.startsWith('/drops/inventory');
+    }
     const AUTOCLAIM_HASH = '#ytbtw-autoclaim';
     // An auto-claim tab closes once its clicks have had time to go out (no new
     // claim for CLOSE_AFTER_CLAIM_MS), or after GIVE_UP_MS with nothing to
@@ -707,6 +788,7 @@
     const INVENTORY_GIVE_UP_MS = 30000;
     const INVENTORY_MAX_OPEN_MS = 60000;
     let lastMomentClaimAt = 0;
+    const momentClicked = new WeakSet();
     let lastBgClaimAt = 0;
     let dropWasClaimable = false;
     let inventoryArmedAt = 0;
@@ -754,6 +836,33 @@
         return DROP_CLAIM_LABELS.has((text || '').replace(/\s+/g, ' ').trim().toLowerCase());
     }
 
+    // Claim buttons already clicked. A button stays until Twitch has answered,
+    // so it is not clicked again for a while, and "Claimed" waits for it to go.
+    const DROP_RETRY_MS = 30000;
+    const DROP_MAX_TRIES = 3;
+    const dropClicks = new Map();   // element -> { at, tries, told }
+
+    function isDropClaimControl(b) {
+        const stable = ((b.getAttribute('data-a-target') || '') + ' ' +
+            (b.getAttribute('data-test-selector') || '')).toLowerCase().includes('claim');
+        return stable || isDropClaimLabel(b.textContent);
+    }
+
+    function settleDropClaims() {
+        let claimed = 0;
+        for (const [el, click] of dropClicks) {
+            if (el.isConnected === false || !isDropClaimControl(el)) {
+                dropClicks.delete(el);
+                claimed++;
+            } else if (!click.told && click.tries >= DROP_MAX_TRIES &&
+                    Date.now() - click.at >= DROP_RETRY_MS) {
+                click.told = true;
+                toast('Twitch hasn’t confirmed the drop claim', '');
+            }
+        }
+        if (claimed) toast('Claimed drop', '');
+    }
+
     // Claim every claim control on the current inventory page (styled <a>
     // or <button>, a known claim label or stable attribute, not disabled).
     // Returns how many were clicked.
@@ -762,14 +871,15 @@
             'main a[data-a-target*="claim" i], main button[data-a-target*="claim" i], ' +
             'main a[data-test-selector*="claim" i], main button[data-test-selector*="claim" i], ' +
             'main a, main button'
-        )].filter(b => {
-            const stable = ((b.getAttribute('data-a-target') || '') + ' ' +
-                (b.getAttribute('data-test-selector') || '')).toLowerCase().includes('claim');
-            return (stable || isDropClaimLabel(b.textContent)) && !b.disabled &&
-                b.getAttribute('href') !== '/drops/inventory';
-        });
+        )].filter(b => isDropClaimControl(b) && !b.disabled &&
+            b.getAttribute('href') !== '/drops/inventory');
         let n = 0;
-        for (const el of els) { try { el.click(); n++; } catch (e) { /* ignore */ } }
+        for (const el of els) {
+            const before = dropClicks.get(el) || { at: 0, tries: 0 };
+            if (before.tries >= DROP_MAX_TRIES || Date.now() - before.at < DROP_RETRY_MS) continue;
+            try { el.click(); n++; } catch (e) { continue; }
+            dropClicks.set(el, { at: Date.now(), tries: before.tries + 1 });
+        }
         return n;
     }
 
@@ -807,15 +917,13 @@
 
     function autoClaimDrops() {
         if (!settings.twEnabled || !settings.twAutoClaimDrops) return;
-        if (IS_INVENTORY) {
-            const n = claimInventoryHere();
-            if (n) {
-                toast('Claimed drop', '');
-                inventoryLastClaimAt = Date.now();
-            }
+        if (onInventory()) {
+            settleDropClaims();
+            if (claimInventoryHere()) inventoryLastClaimAt = Date.now();
             maybeCloseInventoryTab();
             return;
         }
+        dropClicks.clear();
         // Non-inventory page: trigger a background claim. Twitch leaves the
         // indicator dot up until the page is refreshed, even after the drop
         // is claimed, so fire on the RISING edge (drop newly appeared) and,
@@ -840,9 +948,10 @@
             '[data-a-target*="moment" i][data-a-target*="claim" i], ' +
             'button[aria-label*="Claim Moment"], [data-test-selector*="moment" i] button[aria-label*="Claim"]'
         );
-        if (!hit) return;
+        if (!hit || hit.disabled || momentClicked.has(hit)) return;
         try {
             hit.click();
+            momentClicked.add(hit);
             lastMomentClaimAt = Date.now();
             toast('Claimed Moment', '');
         } catch (e) { /* ignore */ }
@@ -859,6 +968,12 @@
      * ================================================================== */
     const CLIP_INTENT_KEY = 'twClipIntentAt';
     const LAST_CLIP_KEY = 'twLastClip';
+    // The stream's tab and the clip's tab pass these on through storage. In a
+    // private window they stay in the background page's memory instead.
+    const inMemory = (keys, items) => api.runtime.sendMessage({ action: 'ytbtw-session', keys, items });
+    const clipStore = api.extension && api.extension.inIncognitoContext
+        ? { get: keys => inMemory(keys), set: items => inMemory([], items) }
+        : api.storage.local;
     const CLIP_FRESH_MS = 30 * 60 * 1000;
 
     function nativeClipButton() {
@@ -889,9 +1004,10 @@
         // are on, so the extension's Twitch page is one click away.
         const key = (wantShare ? 's' : '') + (wantCinema ? 'd' : '') +
                     (wantComp ? 'c' : '') + (wantShot ? 'p' : '') + 'g';
-        if (existing && container.contains(existing) && existing.dataset.ytbtwKey === key) {
-            const cb = existing.querySelector('.ytbtw-comp-btn');
-            if (cb) cb.classList.toggle('ytbtw-active', compressorActive());
+        // One built by an updated-away copy has listeners bound to that copy.
+        if (existing && container.contains(existing) && existing.dataset.ytbtwKey === key &&
+                existing.dataset.ytbtwOwner === INSTANCE_ID) {
+            markCompressorButton();
             return;
         }
         if (existing) existing.remove();
@@ -901,6 +1017,7 @@
         const bar = document.createElement('div');
         bar.id = 'ytbtw-clipbar';
         bar.dataset.ytbtwKey = key;
+        bar.dataset.ytbtwOwner = INSTANCE_ID;
         if (wantShare) {
             const shareBtn = document.createElement('button');
             shareBtn.textContent = '➤ Share clip';
@@ -910,6 +1027,8 @@
         }
         if (wantCinema) {
             const cinemaBtn = document.createElement('button');
+            cinemaBtn.className = 'ytbtw-cinema-btn';
+            setPressed(cinemaBtn, !!document.getElementById('ytbtw-dim'));
             cinemaBtn.textContent = '◐ Cinema';
             cinemaBtn.title = 'Darken everything around the player (Esc or click the dark area to exit)';
             cinemaBtn.addEventListener('click', (e) => {
@@ -924,13 +1043,13 @@
             compBtn.className = 'ytbtw-comp-btn';
             compBtn.textContent = '🎚 Comp';
             compBtn.title = 'Audio compressor — evens out quiet voices and loud game audio';
-            compBtn.classList.toggle('ytbtw-active', compressorActive());
+            setPressed(compBtn, compressorActive());
             compBtn.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                const next = !settings.twCompressorOn;
+                const next = !compressorActive();           // what the button shows
                 if (!setTwCompressor(next, true)) return;   // its notice says why
-                compBtn.classList.toggle('ytbtw-active', next);
+                setPressed(compBtn, next);
                 toast(next ? 'Compressor on' : 'Compressor off', '');
             });
             bar.appendChild(compBtn);
@@ -939,6 +1058,7 @@
             const shotBtn = document.createElement('button');
             shotBtn.textContent = '📷';
             shotBtn.title = 'Save a screenshot of the current frame (PNG)';
+            shotBtn.setAttribute('aria-label', shotBtn.title);
             shotBtn.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -948,7 +1068,8 @@
         }
         const gearBtn = document.createElement('button');
         gearBtn.textContent = '⚙';
-        gearBtn.title = 'YouTube/Twitch Enhancer — Twitch settings';
+        gearBtn.title = 'YouTube/Twitch Enhancer: Twitch settings';
+        gearBtn.setAttribute('aria-label', gearBtn.title);
         gearBtn.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -988,6 +1109,11 @@
         window.addEventListener('resize', updateCinema);
         document.addEventListener('scroll', updateCinema, true);
         document.addEventListener('keydown', cinemaEscHandler, true);
+        markCinemaButton();
+    }
+
+    function markCinemaButton() {
+        setPressed(document.querySelector('#ytbtw-clipbar .ytbtw-cinema-btn'), !!document.getElementById('ytbtw-dim'));
     }
 
     function updateCinema() {
@@ -1018,12 +1144,13 @@
         window.removeEventListener('resize', updateCinema);
         document.removeEventListener('scroll', updateCinema, true);
         document.removeEventListener('keydown', cinemaEscHandler, true);
+        markCinemaButton();
     }
 
     // Record clip intent from Twitch's own Clip button (and Alt+X), so the
     // clips.twitch.tv recorder knows the next published clip is the user's.
     function recordClipIntent() {
-        api.storage.local.set({ [CLIP_INTENT_KEY]: Date.now() }).catch(() => {});
+        clipStore.set({ [CLIP_INTENT_KEY]: Date.now() }).catch(() => {});
     }
     document.addEventListener('click', (e) => {
         if (retired || !e.target.closest) return;
@@ -1036,12 +1163,21 @@
         if (e.altKey && (e.key === 'x' || e.key === 'X')) recordClipIntent();
     }, true);
 
+    // What is typed in the chat box, without the grey hint of an empty one.
+    function chatDraft() {
+        const box = document.querySelector('div[data-a-target="chat-input"]');
+        if (!box) return '';
+        if (box.querySelector('img')) return 'emotes';      // drawn as pictures, without text
+        const hint = box.querySelector('[data-slate-placeholder], [class*="placeholder" i]');
+        return (box.textContent || '').replace((hint && hint.textContent) || '', '').replace(/[\u200B\uFEFF]/g, '').trim();
+    }
+
     async function onShareClick(e) {
         e.preventDefault();
         e.stopPropagation();
         let clip = null;
         try {
-            const r = await api.storage.local.get(LAST_CLIP_KEY);
+            const r = await clipStore.get(LAST_CLIP_KEY);
             clip = r[LAST_CLIP_KEY];
         } catch (err) { /* ignore */ }
         if (!clip || !clip.url || (Date.now() - (clip.at || 0)) > CLIP_FRESH_MS) {
@@ -1058,8 +1194,11 @@
             }
             return;
         }
-        if (await chatSend(clip.url)) {
-            toast('Shared clip to chat', '');
+        const draft = chatDraft();
+        if (draft && await chatInsert(' ' + clip.url)) {
+            toast('Clip link added to your message', '');
+        } else if (!draft && await chatSend(clip.url)) {
+            // chatSend reports the outcome
         } else {
             // Fallback: put the link on the clipboard and focus chat.
             try {
@@ -1108,7 +1247,12 @@
         if (!(await chatInsert(text))) return false;
         setTimeout(() => {
             const send = document.querySelector('button[data-a-target="chat-send-button"]');
-            if (send) send.click();
+            if (!send || send.disabled) {
+                toast('The clip link is in the chat box', 'press Enter to send it');
+                return;
+            }
+            send.click();
+            toast('Shared clip to chat', '');
         }, 150);
         return true;
     }
@@ -1119,7 +1263,7 @@
      * merely browsing other people's clips never overwrites anything.
      * ================================================================== */
     function clipsRecorderTick() {
-        api.storage.local.get([CLIP_INTENT_KEY, LAST_CLIP_KEY]).then(r => {
+        clipStore.get([CLIP_INTENT_KEY, LAST_CLIP_KEY]).then(r => {
             const intentAt = r[CLIP_INTENT_KEY] || 0;
             if (Date.now() - intentAt > 10 * 60 * 1000) return;
             let url = null;
@@ -1137,8 +1281,9 @@
             }
             if (!url) return;
             const prev = r[LAST_CLIP_KEY];
-            if (prev && prev.url === url) return;
-            api.storage.local.set({ [LAST_CLIP_KEY]: { url, at: Date.now() } }).catch(() => {});
+            // One clip per press of the Clip button: later ones are other people's.
+            if (prev && (prev.url === url || (prev.at || 0) >= intentAt)) return;
+            clipStore.set({ [LAST_CLIP_KEY]: { url, at: Date.now() } }).catch(() => {});
         }).catch(() => {});
     }
 
@@ -1160,6 +1305,7 @@
     // die with their DOM nodes, so the cache can't grow unbounded.
     const chatMsgCache = new WeakMap();
     let lastSweptCfg = -1;
+    let lastTrimLimit = 0;
 
     // token -> { url, title } from BTTV / FFZ / 7TV. All three APIs are
     // fetched through the service worker's fixed, permissioned allowlist;
@@ -1169,6 +1315,10 @@
     let emoteGlobalsLoaded = false;
     let emoteFetchInFlight = false;
     let emoteLastFailAt = 0;
+    let emoteRoundNo = 0;           // only the newest round may publish
+    let emoteRoundId;               // the channel that round is for
+    let emoteRetry = null;          // { at, run }: sources that failed in it
+    const EMOTE_RETRY_MS = [60000, 300000, 900000];
 
     function chatFiltersWanted() {
         return !!(highlightMatchers.length || chatBlockMatchers.length || chatBlockUsers.size);
@@ -1181,10 +1331,22 @@
              settings.twShowDeleted || chatFiltersWanted());
     }
 
+    const CHAT_MARKS = ['ytbtw-chat-blocked', 'ytbtw-chat-highlight', 'ytbtw-chat-trimmed'];
+    function clearChatMarks(root, names) {
+        for (const el of root.querySelectorAll(names.map(n => '.' + n).join(', '))) {
+            el.classList.remove(...names);
+            delete el.dataset.ytbtwFiltered;
+        }
+    }
+
     function ensureChatEngine() {
         const container = document.querySelector('.chat-scrollable-area__message-container');
         if (!chatEngineWanted() || !container) {
-            if (chatObserver) { chatObserver.disconnect(); chatObserver = null; }
+            if (chatObserver) {
+                chatObserver.disconnect();
+                chatObserver = null;
+                clearChatMarks(document, CHAT_MARKS);
+            }
             revealPending();
             chatContainer = null;
             return;
@@ -1195,9 +1357,10 @@
         const wantSubtree = !!settings.twShowDeleted;
         if (container === chatContainer && chatObserver && chatObsSubtree === wantSubtree) return;
         if (chatObserver) chatObserver.disconnect();
+        revealPending();
         chatContainer = container;
         chatObsSubtree = wantSubtree;
-        pendingReveal = [];
+        lastSweptCfg = -1;      // lines already in it have not been filtered
         chatObserver = new MutationObserver(onChatMutations);
         chatObserver.observe(container, { childList: true, subtree: wantSubtree });
         if (settings.twEmotes) {
@@ -1234,7 +1397,8 @@
         }
         if (nested.length && settings.twShowDeleted) nested.forEach(checkDeletedMessage);
         if (!added.length) return;
-        const pinned = isChatPinned();
+        // Measures layout, so only when batching or smooth scrolling need it.
+        const pinned = (settings.twChatBatchMs > 0 || settings.twSmoothScrollMs > 0) && isChatPinned();
         for (const n of added) {
             if (settings.twEmotes) emoteProcess(n);
             chatFilterProcess(n);
@@ -1285,7 +1449,12 @@
     // own backlog (~200), so the hidden set stays bounded.
     function trimChat() {
         const limit = settings.twChatLineLimit;
-        if (!limit || !chatContainer) return;
+        if (!chatContainer) return;
+        if (limit !== lastTrimLimit) {      // raised or switched off: show them again
+            lastTrimLimit = limit;
+            clearChatMarks(chatContainer, ['ytbtw-chat-trimmed']);
+        }
+        if (!limit) return;
         const lines = chatContainer.querySelectorAll('.chat-line__message:not(.ytbtw-chat-trimmed)');
         const excess = lines.length - limit;
         for (let i = 0; i < excess; i++) lines[i].classList.add('ytbtw-chat-trimmed');
@@ -1297,13 +1466,24 @@
      * tinted background and accent border. The message text is also cached
      * for the show-deleted feature.
      * ------------------------------------------------------------------ */
+    function fragmentText(node) {
+        if (node.nodeType === 3) return node.data;
+        if (node.nodeType !== 1) return '';
+        if (node.alt) return ' ' + node.alt + ' ';
+        return [...node.childNodes].map(fragmentText).join('');
+    }
+
+    // Reading order: rendered emotes sit between the words of their fragment.
     function chatLineText(msg) {
         let text = '';
+        let last = null;
         for (const frag of msg.querySelectorAll(
-            '[data-a-target="chat-message-text"], img.ytbtw-emote, .chat-line__message--emote')) {
-            text += frag.alt ? ' ' + frag.alt + ' ' : (frag.textContent || '');
+            '[data-a-target="chat-message-text"], .chat-line__message--emote, .mention-fragment, a.link-fragment')) {
+            if (last && last.contains(frag)) continue;
+            last = frag;
+            text += fragmentText(frag);
         }
-        return text.trim();
+        return text.replace(/\s+/g, ' ').trim();
     }
 
     function chatFilterProcess(node) {
@@ -1338,6 +1518,8 @@
     function chatFilterSweep() {
         if (!chatContainer || lastSweptCfg === chatCfgVersion) return;
         lastSweptCfg = chatCfgVersion;
+        trimChat();
+        if (!chatFiltersWanted()) clearChatMarks(chatContainer, ['ytbtw-chat-blocked', 'ytbtw-chat-highlight']);
         if (!chatFiltersWanted() && !settings.twShowDeleted) return;
         chatContainer.querySelectorAll('.chat-line__message').forEach(m => chatFilterProcess(m));
     }
@@ -1420,15 +1602,16 @@
     // The chat input's React fiber carries the numeric channel id (needed by
     // the BTTV/7TV/FFZ APIs) — verified live; no network lookup required.
     // The fiber is only reachable from the page world, so page-twitch.js
-    // reads it and answers over the bridge; the id is re-requested every
-    // 30s so channel changes are picked up within one fetch cycle.
+    // reads it and answers over the bridge, for the next pass. The ID goes
+    // with its channel: the emotes of the last one must not follow.
     let pageChannelId = null;
-    let pageChannelIdAskedAt = 0;
+    let pageChannelPath = '';
     function getChannelId() {
-        if (Date.now() - pageChannelIdAskedAt > 30000) {
-            pageChannelIdAskedAt = Date.now();
-            window.postMessage({ type: 'ytbtw-channel-id-req' }, location.origin);
+        if (location.pathname !== pageChannelPath) {
+            pageChannelPath = location.pathname;
+            pageChannelId = null;
         }
+        window.postMessage({ type: 'ytbtw-channel-id-req' }, location.origin);
         return pageChannelId;
     }
 
@@ -1450,7 +1633,7 @@
                 api.runtime.sendMessage({ action: 'ytb-fetch-json', url }),
                 timeout
             ]);
-            if (!res || !res.ok) throw new Error((res && res.error) || 'fetch failed');
+            if (!res || !res.ok) throw Object.assign(new Error((res && res.error) || 'fetch failed'), { status: res && res.status });
             return res.data;
         } finally {
             clearTimeout(timer);
@@ -1483,13 +1666,26 @@
     }
 
     function maybeFetchEmotes() {
-        if (!settings.twEmotes || !settings.twEnabled || IS_MOBILE || emoteFetchInFlight) return;
-        // After a failed round (all providers unreachable), back off briefly
-        // instead of hammering the APIs every pass.
-        if (emoteLastFailAt && Date.now() - emoteLastFailAt < 30000) return;
+        if (!settings.twEmotes || !settings.twEnabled || IS_MOBILE) return;
         const id = getChannelId();
-        if (emoteGlobalsLoaded && (id === emoteChannelId || !id)) return;
-        emoteFetchInFlight = true;
+        // Another channel: its lists are asked for at once, whatever the last
+        // round is still waiting for, and the old channel's emotes go.
+        const moved = !!id && id !== emoteRoundId;
+        if (moved) {
+            emoteMap = new Map([...emoteMap].filter(([, e]) => e.scope !== 'channel'));
+        } else {
+            if (emoteFetchInFlight) return;
+            // After a failed round (all providers unreachable), back off briefly
+            // instead of hammering the APIs every pass.
+            if (emoteLastFailAt && Date.now() - emoteLastFailAt < 30000) return;
+            if (emoteGlobalsLoaded) {
+                if (emoteRetry && Date.now() >= emoteRetry.at) emoteRetry.run();
+                return;
+            }
+        }
+        const round = ++emoteRoundNo;
+        emoteRoundId = id;
+        emoteRetry = null;
         // Precedence order: channel emotes win over same-named globals, then
         // BTTV, 7TV, FFZ. Every answer is published as it arrives, so one slow
         // provider never holds back the rest.
@@ -1523,23 +1719,41 @@
                 chatContainer.querySelectorAll('.chat-line__message').forEach(m => emoteProcess(m, true));
             }
         };
-        Promise.allSettled(sources.map(([url, collect], i) => fetchJson(url).then(data => {
-            const part = new Map();
-            collect(part, data);
-            parts[i] = part;
-            if (part.size) publish();
-        }))).then(() => {
-            emoteChannelId = id;
-            if (parts.some(part => part && part.size)) {
-                emoteGlobalsLoaded = true;
-                emoteLastFailAt = 0;
-            } else {
-                // Every provider failed (network / permissions) — retry later.
-                publish();
-                emoteGlobalsLoaded = false;
-                emoteLastFailAt = Date.now();
-            }
-        }).catch(() => {}).finally(() => { emoteFetchInFlight = false; });
+        const request = (indexes, tries) => {
+            emoteFetchInFlight = true;
+            emoteRetry = null;
+            const failed = [];
+            Promise.all(indexes.map(i => fetchJson(sources[i][0]).then(data => {
+                if (round !== emoteRoundNo) return;
+                const part = new Map();
+                sources[i][1](part, data);
+                parts[i] = part;
+                if (part.size) publish();
+            }).catch(e => {
+                // 404: the channel is not registered there, which is an answer.
+                if (!e || e.status !== 404) failed.push(i);
+            }))).then(() => {
+                if (round !== emoteRoundNo) return;
+                emoteFetchInFlight = false;
+                emoteChannelId = id;
+                if (parts.some(part => part && part.size)) {
+                    emoteGlobalsLoaded = true;
+                    emoteLastFailAt = 0;
+                    if (failed.length) {
+                        emoteRetry = {
+                            at: Date.now() + EMOTE_RETRY_MS[Math.min(tries, EMOTE_RETRY_MS.length - 1)],
+                            run: () => request(failed, tries + 1)
+                        };
+                    }
+                } else {
+                    // Every provider failed (network, permissions): retry later.
+                    publish();
+                    emoteGlobalsLoaded = false;
+                    emoteLastFailAt = Date.now();
+                }
+            });
+        };
+        request(sources.map((_, i) => i), 0);
     }
 
     function emoteProcess(node, force) {
@@ -1584,13 +1798,18 @@
     /* ---- in-player volume boost ----------------------------------------
      * Same approach as the YouTube side: a 100–500% slider that appears
      * inline next to Twitch's volume control while native volume sits at
-     * 100%, boosting through a Web Audio gain node. The audio graph is
-     * only built from a user gesture (slider input / first pointerdown
-     * when a boost was persisted) so a suspended AudioContext can never
-     * mute default playback.
+     * 100%, boosting through a Web Audio gain node. player-audio.js owns the
+     * audio graph, starts a saved boost or compressor by itself as soon as
+     * the page may make sound, and leaves a player alone that something else
+     * has routed.
      * ------------------------------------------------------------------ */
-    let boostCtx = null, boostGain = null, boostSource = null, boostVideo = null;
-    let compNode = null;
+    // A playback profile's boost. Like YouTube's it lasts for the session:
+    // it outlives storage reloads and is never saved.
+    let profileVolumeBoost = null;
+    // The user's last move of Twitch's own volume, and whether the boost is
+    // waiting for Twitch to bring that volume back (see settleBoost).
+    let volumeMovedAt = 0, volumePointerDown = false, boostResting = false;
+    let settledPlayer = null, settledVolume = null;
     // Scroll-over-player volume: the player the wheel listener is on, the
     // pixels a touchpad has scrolled towards the next step, and its timers.
     let wheelPlayer = null, wheelSum = 0, wheelSumAt = 0, wheelNoticeAt = 0;
@@ -1601,28 +1820,31 @@
                document.querySelector('video');
     }
 
-    // A player's sound must go through one Web Audio graph only. Firefox does
-    // not refuse a second createMediaElementSource on the same element: both
-    // graphs get the full signal and the sound doubles. It also keeps the
-    // graph of an updated-away copy of this add-on playing, at the gain that
-    // copy last set and out of this copy's reach (both measured on Firefox
-    // 147, 2026-11-27, the second also after a forced GC). So a player that
-    // something else has routed is left alone. boostBlock() says who has it:
-    //   'stale'  an earlier copy of this add-on (its marker on the element);
-    //   'forte'  the Forte volume booster (its marker);
-    //   'other'  an AudioContext without a marker: another add-on, the site,
-    //            or a copy of this add-on from before 4.8.16, which set no
-    //            marker here. Firefox reports that as mozAudioCaptured; a
-    //            browser that refuses the second route instead lands in
-    //            boostRefused.
-    //   ''       nobody, or this instance.
-    // The marker is the one the YouTube side sets, which Forte looks for.
-    const boostRefused = new WeakSet();
+    const baseBoost = () => Math.min(5, Math.max(1, settings.twVolumeBoost || 1));
+    const wantedBoost = () => profileVolumeBoost != null ? profileVolumeBoost : baseBoost();
+    const atFullVolume = v => !!v && v.volume >= 0.99;
+
+    const playerSound = YTBPlayerAudio.create({
+        owner: INSTANCE_ID,
+        window,
+        video: playerVideo,
+        // The boost slider only exists at 100% of Twitch's volume, so its
+        // boost only counts there. A profile's boost goes on top of any level.
+        gain: () => !settings.twEnabled ? 1 :
+            profileVolumeBoost != null ? profileVolumeBoost :
+                atFullVolume(playerVideo()) ? baseBoost() : 1,
+        compressor: () => !!(settings.twEnabled && settings.twCompressorOn),
+        changed: () => { updateBoostUI(); markCompressorButton(); }
+    });
+
+    const boostBlock = v => playerSound.blockedBy(v);
+
     const BOOST_SLIDER_TITLE = 'Volume boost: shown while volume is at 100%. Click the % to reset.';
     const BOOST_BLOCK_TOAST = {
         stale: ' needs a page reload: the add-on was updated.',
         forte: ' is off here: Forte already handles this player\'s sound.',
-        other: ' is off here: something else already processes this player\'s sound.'
+        other: ' is off here: something else already processes this player\'s sound.',
+        foreign: ' is off here: this video comes from another site, so the browser would make it silent.'
     };
     const BOOST_BLOCK_TITLE = {
         stale: 'The add-on was updated while this page was open. Reload the page to use the volume boost again.',
@@ -1630,47 +1852,29 @@
                'Boost in Forte, or pause Forte on this site and reload the page.',
         other: 'Another add-on, the site, or this add-on before an update already processes this ' +
                'player\'s sound. Routing it twice would double the volume, so this boost stays off. ' +
-               'After an update, reloading the page brings it back.'
+               'After an update, reloading the page brings it back.',
+        foreign: 'This video is a file from another site, as Twitch\'s clips are. The browser gives ' +
+               'add-ons nothing but silence for it, so this boost stays off.'
     };
-
-    function boostBlock(v) {
-        if (!v) return '';
-        const mark = v.dataset.ytbBoostWired;
-        if (mark === INSTANCE_ID) return '';
-        if (mark) return 'stale';
-        if (v.dataset.forteWired !== undefined) return 'forte';
-        return v.mozAudioCaptured === true || boostRefused.has(v) ? 'other' : '';
-    }
 
     function noticeBoostBlocked(block, what) {
         toast(what + BOOST_BLOCK_TOAST[block], '');
     }
 
-    // Audio compressor (FFZ-style leveller): evens out quiet talkers and
-    // loud game audio. Sits between the media source and the boost gain.
-    function rewireBoostChain() {
-        if (!boostSource || !boostGain) return;
-        try { boostSource.disconnect(); } catch (e) { /* ignore */ }
-        if (compNode) { try { compNode.disconnect(); } catch (e) { /* ignore */ } }
-        if (settings.twCompressorOn) {
-            if (!compNode || compNode.context !== boostCtx) {
-                compNode = boostCtx.createDynamicsCompressor();
-                compNode.threshold.value = -50;
-                compNode.knee.value = 40;
-                compNode.ratio.value = 12;
-                compNode.attack.value = 0;
-                compNode.release.value = 0.25;
-            }
-            boostSource.connect(compNode);
-            compNode.connect(boostGain);
-        } else {
-            boostSource.connect(boostGain);
-        }
-    }
-
     // On in the settings, and on a player this add-on can route.
     function compressorActive() {
         return !!settings.twCompressorOn && !boostBlock(playerVideo());
+    }
+
+    function markCompressorButton() {
+        setPressed(document.querySelector('#ytbtw-clipbar .ytbtw-comp-btn'), compressorActive());
+    }
+
+    // An on/off button: its colour, and the state a screen reader tells.
+    function setPressed(btn, on) {
+        if (!btn) return;
+        btn.classList.toggle('ytbtw-active', on);
+        btn.setAttribute('aria-pressed', String(on));
     }
 
     // Returns false when the player's sound belongs to something else and the
@@ -1689,49 +1893,21 @@
         }
         settings.twCompressorOn = on;
         state.settings.twCompressorOn = on;
-        rewireBoostChain();
+        playerSound.apply();
         if (save) persist();
         return true;
     }
 
+    // A control was just moved: take the player's sound now.
     function ensureBoostGraph() {
-        const v = playerVideo();
-        if (!v) return false;
-        if (boostVideo === v && boostGain) {
-            if (boostCtx && boostCtx.state === 'suspended') boostCtx.resume().catch(() => {});
-            return true;
-        }
-        // Routed by something else, an earlier copy of this add-on included:
-        // a second route would play the sound twice.
-        if (boostBlock(v)) return false;
-        try {
-            if (!boostCtx) boostCtx = new AudioContext();
-            if (boostSource) { try { boostSource.disconnect(); } catch (e) { /* ignore */ } }
-            boostSource = boostCtx.createMediaElementSource(v);
-            v.dataset.ytbBoostWired = INSTANCE_ID;
-            if (!boostGain) {
-                boostGain = boostCtx.createGain();
-                boostGain.connect(boostCtx.destination);
-            }
-            rewireBoostChain();
-            boostVideo = v;
-            if (boostCtx.state === 'suspended') boostCtx.resume().catch(() => {});
-            return true;
-        } catch (e) {
-            // InvalidStateError: the browser refuses a second source node for
-            // an element that already has one.
-            if (e && e.name === 'InvalidStateError') boostRefused.add(v);
-            return false;
-        }
+        return playerSound.take();
     }
 
+    // Keep gain and compressor in step with the settings, and start a saved
+    // boost or compressor when the page is ready for it. Twitch swaps in a
+    // new <video> when the channel changes: that one is picked up here too.
     function applyVolumeBoost() {
-        const b = Math.min(5, Math.max(1, settings.twVolumeBoost || 1));
-        if (b > 1) {
-            if (ensureBoostGraph()) boostGain.gain.value = b;
-        } else if (boostGain) {
-            boostGain.gain.value = 1;
-        }
+        playerSound.start();
     }
 
     function setVolumeBoost(b, save) {
@@ -1751,26 +1927,98 @@
         }
         settings.twVolumeBoost = b;
         state.settings.twVolumeBoost = b;
+        profileVolumeBoost = null;      // a manual change replaces the profile's
         applyVolumeBoost();
         if (save) persist();
     }
 
+    // The wheel and the shortcuts come in bursts: one write at the end.
+    function saveBoostSoon() {
+        clearTimeout(boostSaveTimer);
+        boostSaveTimer = setTimeout(() => { if (!retired) persist(); }, 500);
+    }
+
+    // Moving Twitch's volume below 100% by hand turns the boost off. Twitch
+    // also moves it by itself: a stream starts muted at 0 while the browser
+    // blocks sound, and a new player starts at 50% (both seen live
+    // 2026-12-23, and each used to delete the saved boost on page load).
+    // Then the boost only rests until Twitch is back at 100%, unless it is
+    // the user who takes it there: that is a new choice, made without boost.
+    function settleBoost(v) {
+        // The keys that move the volume also scroll the page: only a volume that moved
+        // counts, and not the level Twitch puts on a new player before it plays.
+        const moved = !!v && v === settledPlayer && v.currentTime !== 0 && v.volume !== settledVolume;
+        settledPlayer = v;
+        settledVolume = v && v.volume;
+        if (!v || !settings.twEnabled || v.muted || v.volume === 0 || baseBoost() <= 1 || boostBlock(v)) return;
+        const full = atFullVolume(v);
+        // Under a profile's boost the saved one is not what is heard on this channel.
+        const byUser = moved && profileVolumeBoost == null &&
+            (volumePointerDown || Date.now() - volumeMovedAt < 1500);
+        // Away from 100%, or back to it. In between the boost only rests here,
+        // and may be in use in another tab.
+        if (byUser && full === boostResting) setVolumeBoost(1, true);
+        boostResting = !full && baseBoost() > 1;
+    }
+
+    // Shortcuts from "Input actions" step the volume in player-controls.js.
+    // While a boost is on they step the boost, as the wheel does.
+    function onVolumeStep(event) {
+        const detail = event && event.detail;
+        if (retired || !detail || detail.site !== 'twitch') return;
+        volumeMovedAt = Date.now();
+        const v = playerVideo();
+        if (!settings.twEnabled || !v || v.muted || !atFullVolume(v) ||
+            wantedBoost() <= 1 || boostBlock(v)) return;
+        const pct = Math.min(500, Math.max(100, Math.round(wantedBoost() * 100) + detail.step));
+        setVolumeBoost(pct / 100, false);
+        saveBoostSoon();
+        updateBoostUI();
+        detail.percent = pct;
+    }
+    document.addEventListener('ytb-volume-step', onVolumeStep);
+
+    // The user's own moves of Twitch's volume: its slider, by mouse and by the
+    // keys a slider takes. Not the mute button: a mute keeps the boost.
+    function onVolumePointerDown(e) {
+        const slider = !retired && volumeSlider();
+        const cell = slider && slider.parentElement;
+        if (!cell || !cell.contains(e.target)) return;
+        volumePointerDown = true;
+        volumeMovedAt = Date.now();
+    }
+    function onVolumePointerUp() {
+        if (!volumePointerDown) return;
+        volumePointerDown = false;
+        volumeMovedAt = Date.now();
+    }
+    function onVolumeKey(e) {
+        if (retired || !/^(?:Arrow(?:Up|Down|Left|Right)|Page(?:Up|Down)|Home|End)$/.test(e.key)) return;
+        const target = e.target;
+        if (target && (target.isContentEditable || /^(TEXTAREA|SELECT)$/.test(target.tagName || '') ||
+            (target.tagName === 'INPUT' && target.type !== 'range'))) return;
+        volumeMovedAt = Date.now();
+    }
+    document.addEventListener('pointerdown', onVolumePointerDown, true);
+    document.addEventListener('pointerup', onVolumePointerUp, true);
+    document.addEventListener('pointercancel', onVolumePointerUp, true);
+    document.addEventListener('keydown', onVolumeKey, true);
+
     function updateBoostUI() {
         if (retired) return;
+        const v = playerVideo();
+        settleBoost(v);
         const wrap = document.getElementById('ytbtw-boost');
         if (!wrap || wrap.dataset.ytbtwOwner !== INSTANCE_ID) return;
-        const v = playerVideo();
         // Routed by something else: the slider shows why it can't be used.
         const block = boostBlock(v);
-        const atMax = !!(v && v.volume >= 0.99 && !v.muted);
-        // Native volume left 100%: boost turns off and the slider hides.
-        if (!block && !atMax && (settings.twVolumeBoost || 1) > 1) setVolumeBoost(1, true);
+        const atMax = atFullVolume(v) && !v.muted;
         wrap.classList.toggle('ytbtw-hide', !atMax);
         wrap.classList.toggle('ytbtw-blocked', !!block);
         wrap.title = block ? BOOST_BLOCK_TITLE[block] : BOOST_SLIDER_TITLE;
         const input = wrap.querySelector('input');
         const label = wrap.querySelector('.ytbtw-boost-label');
-        const pct = block ? 100 : Math.round((settings.twVolumeBoost || 1) * 100);
+        const pct = block ? 100 : Math.round(wantedBoost() * 100);
         if (input) {
             input.disabled = !!block;
             if (document.activeElement !== input) input.value = pct;
@@ -1803,6 +2051,7 @@
             wrap.title = BOOST_SLIDER_TITLE;
             const input = document.createElement('input');
             input.type = 'range';
+            input.setAttribute('aria-label', 'Volume boost in percent');
             input.min = '100';
             input.max = '500';
             input.step = '5';
@@ -1938,13 +2187,19 @@
 
     // One step per wheel notch. A touchpad, and every wheel in Chromium,
     // reports pixels in many small events: those add up to a step.
-    function wheelSteps(e) {
-        if (e.deltaMode) return e.deltaY < 0 ? 1 : -1;
+    // A notch is 3 lines or more on Windows and Linux (fractions from a
+    // high-resolution wheel), and may be a single one on macOS. Where the system
+    // is set to fewer, two or three notches make a step, however slowly they come.
+    function wheelLines() {
+        return typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || '') ? 1 : 3;
+    }
+    function wheelSteps(e, mode) {
+        if (mode === 2) return e.deltaY < 0 ? 1 : -1;
         const now = Date.now();
-        if (now - wheelSumAt > 400 || (wheelSum < 0) !== (e.deltaY < 0)) wheelSum = 0;
+        if ((mode !== 1 && now - wheelSumAt > 400) || (wheelSum < 0) !== (e.deltaY < 0)) wheelSum = 0;
         wheelSumAt = now;
         wheelSum += e.deltaY;
-        if (Math.abs(wheelSum) < 50) return 0;
+        if (Math.abs(wheelSum) < (mode === 1 ? wheelLines() : 50)) return 0;
         const step = wheelSum < 0 ? 1 : -1;
         wheelSum = 0;
         return step;
@@ -1953,22 +2208,27 @@
     // Scroll over the player to change volume: Twitch's own up to 100%, the
     // boost from there to 500%.
     function onPlayerWheel(e) {
-        if (retired || !e.deltaY || e.ctrlKey) return;
+        if (retired || e.ctrlKey) return;
         if (!settings.twEnabled || !settings.twWheelVolume) return;
         const player = wheelPlayer;
         const v = playerVideo();
         if (!player || !v || !player.contains(v) || !wheelVolumeApplies(player)) return;
         if (wheelBelongsToPanel(e.target, player)) return;
+        // Before any delta: Firefox answers in lines only to a page that asks for
+        // the mode first, and then does so for every later listener too.
+        const mode = e.deltaMode;
+        if (!e.deltaY) return;
         e.preventDefault();
         e.stopPropagation();
-        const step = wheelSteps(e);
+        const step = wheelSteps(e, mode);
         if (!step) return;
         // On a player something else has routed the wheel stops at 100%, and
         // the saved boost is left as it is.
         const block = boostBlock(v);
         const savedBoost = settings.twVolumeBoost || 1;
-        const boosting = !block && savedBoost > 1 && !v.muted && v.volume >= 0.99;
-        const cur = boosting ? Math.round(savedBoost * 100) : nativeVolume(v);
+        const boosting = !block && wantedBoost() > 1 && !v.muted && atFullVolume(v);
+        const cur = boosting ? Math.round(wantedBoost() * 100) : nativeVolume(v);
+        volumeMovedAt = Date.now();
         const next = Math.min(block ? 100 : 500, Math.max(0, cur + step * 5));
         if (block && cur >= 100 && step > 0 && Date.now() - wheelNoticeAt > 4000) {
             wheelNoticeAt = Date.now();     // the wheel fires in bursts: say it once
@@ -1982,26 +2242,12 @@
             setVolumeBoost(next / 100, false);
         }
         const boost = settings.twVolumeBoost || 1;
-        if (boost !== savedBoost) {
-            clearTimeout(boostSaveTimer);
-            boostSaveTimer = setTimeout(() => { if (!retired) persist(); }, 500);
-        }
+        if (boost !== savedBoost) saveBoostSoon();
         // What was reached, not what was asked for: the route can be refused.
         const shown = boost > 1 && !boostBlock(v) ? Math.round(boost * 100) : nativeVolume(v);
         showVolumeOverlay(player, (shown ? '🔊 ' : '🔇 ') + shown + '%');
         updateBoostUI();
     }
-
-    // First user gesture: if a boost or the compressor was persisted, wire
-    // the audio graph now (an AudioContext created outside a gesture would
-    // stay suspended and mute the element instead of boosting it).
-    document.addEventListener('pointerdown', () => {
-        if (retired) return;
-        if (((settings.twVolumeBoost || 1) > 1 || settings.twCompressorOn) && !boostGain) {
-            ensureBoostGraph();
-            applyVolumeBoost();
-        }
-    }, true);
 
     /* ---- third-party emote picker ------------------------------------
      * A button next to Twitch's own emote picker opens a searchable panel
@@ -2018,12 +2264,16 @@
             closeEmotePanel();
             return;
         }
-        if (existing && anchor.parentElement && anchor.parentElement.contains(existing)) return;
+        if (existing && existing.dataset.ytbtwOwner === INSTANCE_ID &&
+                anchor.parentElement && anchor.parentElement.contains(existing)) return;
         if (existing) existing.remove();
         const btn = document.createElement('button');
         btn.id = 'ytbtw-picker-btn';
+        btn.dataset.ytbtwOwner = INSTANCE_ID;
         btn.type = 'button';
-        btn.title = 'Third-party emotes (BTTV / FFZ / 7TV) — click one to type its name';
+        btn.title = 'Third-party emotes (BTTV / FFZ / 7TV): click one to type its name';
+        btn.setAttribute('aria-label', 'Third-party emotes');
+        btn.setAttribute('aria-expanded', 'false');
         btn.textContent = '😼';
         btn.addEventListener('click', (e) => {
             e.preventDefault();
@@ -2046,6 +2296,8 @@
     function closeEmotePanel() {
         const p = document.getElementById('ytbtw-picker-panel');
         if (p) p.remove();
+        const btn = document.getElementById('ytbtw-picker-btn');
+        if (btn) btn.setAttribute('aria-expanded', 'false');
         document.removeEventListener('pointerdown', emotePanelOutside, true);
     }
 
@@ -2056,8 +2308,15 @@
         panel.id = 'ytbtw-picker-panel';
         panel.style.right = Math.max(8, window.innerWidth - rect.right - 160) + 'px';
         panel.style.bottom = (window.innerHeight - rect.top + 8) + 'px';
+        panel.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape') return;
+            e.stopPropagation();
+            closeEmotePanel();
+            btn.focus();
+        });
         const search = document.createElement('input');
         search.type = 'text';
+        search.setAttribute('aria-label', 'Search emotes');
         search.placeholder = emoteMap.size ? 'Search ' + emoteMap.size + ' emotes…' : 'Emotes still loading…';
         const grid = document.createElement('div');
         grid.className = 'ytbtw-picker-grid';
@@ -2109,6 +2368,7 @@
         panel.appendChild(search);
         panel.appendChild(grid);
         document.body.appendChild(panel);
+        btn.setAttribute('aria-expanded', 'true');
         render();
         search.focus();
         document.addEventListener('pointerdown', emotePanelOutside, true);
@@ -2245,19 +2505,17 @@
 
     // The stream start time sits in Twitch's Apollo cache, reachable only
     // from the page world; page-twitch.js walks the fiber tree there and
-    // answers over the bridge. A reply invalidates the uptime cache below
-    // so the chip appears on the next pass instead of after the 5-minute
-    // recheck.
+    // answers over the bridge. The reply goes into the uptime cache below, so
+    // the chip appears, or follows a new stream, on the next pass.
     const pageStreamStarts = Object.create(null);
     const pageStreamStartAskedAt = Object.create(null);
     function streamStartFromApollo(login) {
-        if (pageStreamStarts[login]) return pageStreamStarts[login];
         const lastAsked = pageStreamStartAskedAt[login] || 0;
         if (Date.now() - lastAsked > 5000) {
             pageStreamStartAskedAt[login] = Date.now();
             window.postMessage({ type: 'ytbtw-stream-start-req', login }, location.origin);
         }
-        return 0;
+        return pageStreamStarts[login] || 0;    // until the reply replaces it
     }
 
     window.addEventListener('message', (e) => {
@@ -2266,7 +2524,7 @@
             if (e.data.id) pageChannelId = String(e.data.id);
         } else if (e.data.type === 'ytbtw-stream-start' && e.data.login && e.data.start) {
             pageStreamStarts[e.data.login] = e.data.start;
-            if (uptimeCache.login === e.data.login && !uptimeCache.start) uptimeCache.at = 0;
+            if (uptimeCache.login === e.data.login) Object.assign(uptimeCache, { start: e.data.start, misses: 0 });
         }
     });
 
@@ -2284,9 +2542,14 @@
             if (existing) existing.remove();
             return;
         }
-        const maxAge = uptimeCache.start ? 300000 : 5000;
-        if (uptimeCache.login !== login || Date.now() - uptimeCache.at > maxAge) {
-            uptimeCache = { login, start: streamStartFromApollo(login), at: Date.now() };
+        // Twitch's own data can arrive after the first look: ask again soon,
+        // and rarely once a page has shown that it never has a start time.
+        const same = uptimeCache.login === login;
+        const misses = same ? uptimeCache.misses || 0 : 0;
+        const maxAge = !misses ? 300000 : misses < 12 ? 5000 : 60000;
+        if (!same || Date.now() - uptimeCache.at >= maxAge) {
+            const start = streamStartFromApollo(login);
+            uptimeCache = { login, start, at: Date.now(), misses: start ? 0 : misses + 1 };
         }
         if (!uptimeCache.start || uptimeCache.start > Date.now()) {
             if (existing) existing.remove();
@@ -2357,6 +2620,9 @@
         previewTimer = setTimeout(() => showPreview(login, rect), 150);
     }, true);
 
+    // The sidebar sits at the window's edge: nothing is moused over after that.
+    document.addEventListener('mouseout', (e) => { if (!e.relatedTarget) hidePreview(); }, true);
+
     /* ==================================================================
      * 7. Toast
      * ================================================================== */
@@ -2367,6 +2633,7 @@
             if (!document.body) return;
             el = document.createElement('div');
             el.id = 'ytbtw-toast';
+            el.setAttribute('role', 'status');
             document.body.appendChild(el);
         }
         el.textContent = message;
@@ -2403,22 +2670,29 @@
         lastContextTarget = e.target;
     }, true);
 
+    // Only a link to Twitch itself names a channel: chat is full of links like
+    // "twitter.com/name", and what follows clips.twitch.tv/ is a clip.
+    function loginFromLink(a) {
+        try {
+            const url = new URL(a.getAttribute('href') || '', location.origin);
+            return /^(www\.|m\.)?twitch\.tv$/.test(url.hostname) ? loginFromHref(url.pathname) : null;
+        } catch (e) { return null; }
+    }
+
     function channelFromTarget(target) {
         if (target && target.closest) {
             const a = target.closest('a[href]');
-            if (a) {
-                const login = loginFromHref(new URL(a.href, location.origin).pathname);
-                if (login) return login;
-            }
+            const login = a && loginFromLink(a);
+            if (login) return login;
             const art = target.closest('article');
             if (art) {
                 for (const link of art.querySelectorAll('a[href]')) {
-                    const login = loginFromHref(link.getAttribute('href'));
-                    if (login) return login;
+                    const found = loginFromLink(link);
+                    if (found) return found;
                 }
             }
         }
-        return loginFromHref('/' + location.pathname.split('/')[1]);
+        return IS_CLIPS_HOST ? null : loginFromHref('/' + location.pathname.split('/')[1]);
     }
 
     /* Which category a right-click means (verified live 2026-11-01). The
@@ -2542,6 +2816,16 @@
     /* ==================================================================
      * 9. Incremental main pass + boot
      * ================================================================== */
+    // A profile's boost applies while its channel plays. A channel whose
+    // profile has none goes back to the user's own boost.
+    function applyPlaybackProfile(detail) {
+        const wanted = detail && detail.volumeBoost != null ? Number(detail.volumeBoost) : null;
+        if (wanted !== null && !Number.isFinite(wanted)) return;
+        profileVolumeBoost = wanted === null ? null : Math.min(5, Math.max(1, wanted));
+        applyVolumeBoost();
+        updateBoostUI();
+    }
+
     function initTwitchExperience() {
         const module = typeof globalThis !== 'undefined' &&
             globalThis.YTBTW_TWITCH_EXPERIENCE;
@@ -2554,17 +2838,7 @@
                 location,
                 console,
                 getVideo: playerVideo,
-                applyPlaybackProfile(detail) {
-                    if (!detail || detail.volumeBoost == null) return;
-                    const boost = Number(detail.volumeBoost);
-                    if (!Number.isFinite(boost)) return;
-                    const bounded = Math.min(5, Math.max(1, boost));
-                    if (bounded > 1) {
-                        if (ensureBoostGraph()) boostGain.gain.value = bounded;
-                    } else if (boostGain) {
-                        boostGain.gain.value = 1;
-                    }
-                },
+                applyPlaybackProfile,
                 toast
             });
             twitchExperience.updateState(rawStorageData);
@@ -2589,6 +2863,8 @@
             ensureChatEngine();
             ensureClipDownload();
             ensureEmotePicker();
+            ensureBoostSlider();
+            playerSound.apply();        // off: back to 100%, no compressor
             ensureWheelListener();
             ensureUptime();
             hidePreview();
@@ -2597,6 +2873,7 @@
         if (scan) scanCards(document, true);
         pauseCarousel();
         runClaims();
+        applyVolumeBoost();
         if (!IS_MOBILE) {
             ensureClipBar();
             ensureChatEngine();
@@ -2618,8 +2895,12 @@
         if (incoming === lastSerialized) return;
         lastSerialized = incoming;
         state = normalize(rawStorageData);
+        stateLoaded = true;
         settings = Object.assign({}, DEFAULT_SETTINGS, state.settings);
-        if (!IS_CLIPS_HOST) {
+        if (IS_CLIPS_HOST) {
+            refreshInputActions();
+            applyVolumeBoost();
+        } else {
             rebuildDerived();
             runAll(true);
         }
@@ -2744,6 +3025,12 @@
         hidePreview();
         closeEmotePanel();
         ensureWheelListener();          // retired by now: takes the listener off
+        playerSound.retire();
+        document.removeEventListener('ytb-volume-step', onVolumeStep);
+        document.removeEventListener('pointerdown', onVolumePointerDown, true);
+        document.removeEventListener('pointerup', onVolumePointerUp, true);
+        document.removeEventListener('pointercancel', onVolumePointerUp, true);
+        document.removeEventListener('keydown', onVolumeKey, true);
         clearTimeout(volOverlayTimer);
         clearTimeout(boostSaveTimer);
         const volOverlay = document.getElementById('ytbtw-vol-overlay');
@@ -2765,29 +3052,35 @@
             document.addEventListener(TAKEOVER_EVENT, retireInstance, true);
         } catch (e) { /* ignore */ }
         try {
-            const stored = await api.storage.local.get(STORAGE_KEY);
-            rawStorageData = stored[STORAGE_KEY] || {};
-            state = normalize(rawStorageData);
-        } catch (e) {
-            rawStorageData = {};
-            state = normalize(null);
-        }
+            const stored = await readStored();
+            if (!stateLoaded) {             // else a newer one arrived meanwhile
+                rawStorageData = stored || {};
+                state = normalize(rawStorageData);
+                stateLoaded = true;
+            }
+        } catch (e) { /* the lists stay empty here, see adoptStored() */ }
         if (retired) return;
         lastSerialized = JSON.stringify(state);
         settings = Object.assign({}, DEFAULT_SETTINGS, state.settings);
+        if (stateLoaded) {
+            window.postMessage({ type: 'ytbtw-anon', on: !!(settings.twEnabled && settings.twAnonChat) }, location.origin);
+        }
+        applyVolumeBoost();
         if (!IS_MOBILE) initTwitchExperience();
         if (IS_CLIPS_HOST) {
+            refreshInputActions();
             // Clip-recorder mode + local player controls; no card scanning.
             startLifecycleInterval(() => {
                 clipsRecorderTick();
                 ensureClipDownload();
+                ensureBoostSlider();    // a saved boost plays here too
                 if (twitchExperience) twitchExperience.maintenance();
             }, 1500);
             return;
         }
         // Opened by the background script purely to auto-claim drops: this
         // instance claims and then asks to be closed (see maybeCloseInventoryTab).
-        if (IS_INVENTORY && location.hash === AUTOCLAIM_HASH) {
+        if (onInventory() && location.hash === AUTOCLAIM_HASH) {
             inventoryArmedAt = Date.now();
         }
         rebuildDerived();

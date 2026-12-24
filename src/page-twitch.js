@@ -11,9 +11,13 @@
  *   Anonymous chat — when twitch.js has mirrored the toggle into
  *   localStorage ("ytbtw-anon" = "1"), WebSocket.prototype.send is
  *   patched before Twitch's own scripts run so the chat connection
- *   authenticates as an anonymous justinfan user.
+ *   authenticates as an anonymous justinfan user. The mirror only
+ *   follows while a Twitch page is open, so twitch.js also sends the
+ *   setting itself, as soon as it has read it.
  *
- * Message handlers (all answered on the same window):
+ * Message handlers (all but the first answered on the same window):
+ *   ytbtw-anon           { on }                the setting for anonymous
+ *                                              chat.
  *   ytbtw-chat-insert    { token, text }       insert text through the
  *                                              Slate editor on the chat
  *                                              input's React fiber.
@@ -35,22 +39,29 @@
     'use strict';
 
     /* ---- anonymous chat (must run before Twitch's own scripts) ---- */
-    try {
-        if (localStorage.getItem('ytbtw-anon') === '1') {
+    let anonChat = false, anonShim = false;
+    function setAnonChat(on) {
+        anonChat = on;
+        if (!on || anonShim) return;
+        try {
             const proto = WebSocket.prototype;
             const origSend = proto.send;
             const anonNick = 'justinfan' + (10000 + Math.floor(Math.random() * 80000));
             proto.send = function (data) {
                 try {
-                    if (typeof data === 'string' && /irc-ws\.chat\.twitch\.tv/.test(this.url || '')) {
+                    if (anonChat && typeof data === 'string' && /irc-ws\.chat\.twitch\.tv/.test(this.url || '')) {
                         if (/^PASS /m.test(data)) data = data.replace(/^PASS .+$/m, 'PASS SCHMOOPIIE');
                         if (/^NICK /m.test(data)) data = data.replace(/^NICK .+$/m, 'NICK ' + anonNick);
                     }
                 } catch (e) { /* fall through with original data */ }
                 return origSend.call(this, data);
             };
-        }
-    } catch (e) { /* localStorage unavailable; feature silently off */ }
+            anonShim = true;
+        } catch (e) { /* no such socket here; feature silently off */ }
+    }
+    try {
+        setAnonChat(localStorage.getItem('ytbtw-anon') === '1');
+    } catch (e) { /* localStorage unavailable: twitch.js has the last word */ }
 
     /* ---- Slate editor via the chat input's React fiber ---- */
     function chatEditor() {
@@ -125,6 +136,11 @@
     window.addEventListener('message', (e) => {
         if (e.source !== window || !e.data || typeof e.data.type !== 'string') return;
         const d = e.data;
+
+        if (d.type === 'ytbtw-anon') {
+            setAnonChat(d.on === true);
+            return;
+        }
 
         if (d.type === 'ytbtw-chat-insert' || d.type === 'ytbtw-chat-complete') {
             let ok = false;

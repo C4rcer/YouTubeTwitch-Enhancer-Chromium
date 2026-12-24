@@ -87,6 +87,8 @@
         if (details && details.reason === 'install') {
             api.tabs.create({ url: api.runtime.getURL('src/onboarding.html') }).catch(() => {});
         }
+        // Up to 4.8.17 a record was written with every profile, and never read.
+        if (details && details.reason === 'update') api.storage.local.remove('ytbDiagnostics').catch(() => {});
     });
 
     /* ---------------- Community data proxies (opt-in features) ----------
@@ -95,7 +97,10 @@
      * only the two community API hosts used by these fixed requests.
      *   - SponsorBlock & DeArrow data: CC BY-NC-SA 4.0, by Ajay Ramachandran
      *     (https://sponsor.ajay.app). Lookups use the k-anonymity endpoints:
-     *     only a 4-character sha256 prefix of the video ID leaves the browser.
+     *     only the start of the video ID's sha256 leaves the browser. Segments
+     *     take 5 to 32 characters by the API's documentation (5 recommended;
+     *     4 still answers, with 27 KB instead of 1 KB, measured 2026-12-23),
+     *     DeArrow takes exactly 4.
      *   - Return YouTube Dislike (https://returnyoutubedislike.com): free
      *     with attribution; limits 100 req/min & 10k/day, far above what a
      *     per-watch-page cache can generate.
@@ -106,6 +111,11 @@
     const COMM_TTL = 10 * 60 * 1000;
     const COMM_MAX = 600;
     const commFailAt = { sb: 0, de: 0, ryd: 0 };
+
+    // Nothing of a lookup goes to the disk cache: some addresses hold a video
+    // ID, and the tab that asks may be private. A server that never answers
+    // must not hold a lookup slot for minutes.
+    const limit = () => ({ cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(8000) });
 
     function commGet(key) {
         const hit = commCache.get(key);
@@ -129,9 +139,9 @@
         if (cached !== undefined) return cached;
         if (Date.now() - commFailAt.sb < 60000) return null;
         try {
-            const prefix = await sha256Prefix(videoId, 4);
+            const prefix = await sha256Prefix(videoId, 5);
             const r = await fetch(SB_API + '/api/skipSegments/' + prefix +
-                '?categories=' + encodeURIComponent(JSON.stringify(categories)));
+                '?categories=' + encodeURIComponent(JSON.stringify(categories)), limit());
             if (r.status === 404) return commSet(key, []);
             if (!r.ok) throw new Error('HTTP ' + r.status);
             const arr = await r.json();
@@ -153,7 +163,7 @@
         if (Date.now() - commFailAt.de < 60000) return null;
         try {
             const prefix = await sha256Prefix(videoId, 4);
-            const r = await fetch(SB_API + '/api/branding/' + prefix);
+            const r = await fetch(SB_API + '/api/branding/' + prefix, limit());
             if (r.status === 404) return commSet(key, {});
             if (!r.ok) throw new Error('HTTP ' + r.status);
             const map = await r.json();
@@ -184,7 +194,7 @@
         if (cached !== undefined) return cached;
         if (Date.now() - commFailAt.ryd < 60000) return null;
         try {
-            const r = await fetch(RYD_API + '/votes?videoId=' + encodeURIComponent(videoId));
+            const r = await fetch(RYD_API + '/votes?videoId=' + encodeURIComponent(videoId), limit());
             if (!r.ok) throw new Error('HTTP ' + r.status);
             const d = await r.json();
             return commSet(key, { likes: d.likes, dislikes: d.dislikes });
@@ -212,8 +222,9 @@
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 8000);
         try {
-            const r = await fetch(url, { signal: ctrl.signal });
-            if (!r.ok) return { ok: false, error: 'HTTP ' + r.status };
+            // One worker serves private windows too: leave nothing of theirs in the cache.
+            const r = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+            if (!r.ok) return { ok: false, status: r.status, error: 'HTTP ' + r.status };
             return { ok: true, data: await r.json() };
         } catch (e) {
             return { ok: false, error: String(e && e.message || e) };
@@ -310,6 +321,9 @@
             reply = sbSubmit(String(msg.videoId || ''), Number(msg.start), Number(msg.end), String(msg.category || 'sponsor'));
         } else if (msg.action === 'ytb-sb-vote') {
             reply = sbVote(String(msg.uuid || ''), msg.type ? 1 : 0);
+        } else if (msg.action === 'ytbtw-session') {
+            // Private windows: storage.session is never written to disk.
+            reply = api.storage.session.set(msg.items || {}).then(() => api.storage.session.get(msg.keys));
         } else if (msg.action === 'ytbtw-open-options') {
             api.tabs.create({ url: api.runtime.getURL('src/twitch-options.html') }).catch(() => {});
         } else if (msg.action === 'ytbtw-claim-drops') {
@@ -319,10 +333,11 @@
             // opening more than one within a short window.
             if (Date.now() - dropClaimTabAt < 60000) return;
             dropClaimTabAt = Date.now();
-            api.tabs.create({
-                url: 'https://www.twitch.tv/drops/inventory#ytbtw-autoclaim',
-                active: false
-            }).catch(() => {});
+            const inventory = { url: 'https://www.twitch.tv/drops/inventory#ytbtw-autoclaim', active: false };
+            // Beside the stream: a private window in front has another login.
+            const beside = sender && sender.tab ? { windowId: sender.tab.windowId } : {};
+            api.tabs.create(Object.assign(beside, inventory))
+                .catch(() => api.tabs.create(inventory)).catch(() => {});
         } else if (msg.action === 'ytbtw-close-self') {
             if (sender && sender.tab && sender.tab.id != null) {
                 api.tabs.remove(sender.tab.id).catch(() => {});
@@ -352,25 +367,38 @@
 
     /* ---------------- browser-sync mirror ----------------
      * Layout in storage.sync:
-     *   ytbSyncMeta            { chunks, updatedAt }
+     *   ytbSyncMeta            { chunks, updatedAt, check, device, clock }
      *   ytbSyncChunk0..N       slices of the lists JSON
-     * Strategy: startup / enable = union-merge both sides, then last-writer-
-     * wins on subsequent changes. Only the lists sync — settings stay local.
+     * Strategy: every pass is a three-way merge of the local lists, the synced
+     * lists and what both last had in common (ytbSyncBase, storage.local), so
+     * additions and removals made on either side both survive. Switching sync
+     * on joins both sides. Only the lists sync, settings stay local.
      * ---------------------------------------------------- */
     const META_KEY = 'ytbSyncMeta';
     const CHUNK_PREFIX = 'ytbSyncChunk';
+    const MAX_CHUNKS = 13;              // as many as 100 KB of sync storage can hold
+    // storage.local: the lists this device and sync last had in common. With
+    // them a merge can tell "removed here" from "added there"; without them
+    // it can only take one side whole or bring every removed entry back.
+    //   { device, count, clock, str, shared: { clock, str } | null, tornAt }
+    // clock counts the writes of each device that a revision contains, and
+    // shared is the last revision another device wrote (so it is known to
+    // have reached the server, unlike our own last write). tornAt: see
+    // waitsForOther().
+    const BASE_KEY = 'ytbSyncBase';
+    const TORN_WAIT = 60 * 60000;
     // Firefox checks each item as key length + the UTF-8 bytes of its JSON
     // value against an 8192-byte quota, so a chunk is cut by that measure,
     // not by UTF-16 length: quotes and backslashes are escaped to two bytes,
     // CJK text takes three, and a surrogate pair is never split.
     const CHUNK_BYTES = 8000;
-    let lastPushedStr = null;         // what we last wrote to sync
-    let lastAppliedStr = null;        // what we last applied from sync to local
-    let pushTimer = null;
-    let applyTimer = null;
+    const SYNC_CHANNEL_CAP = 300;     // collections, and sidebar entries, in total
+    const SYNC_FAVORITE_CAP = 150;
+    let syncTimer = null;
+    let syncRun = Promise.resolve();
 
-    // Keyword-style lists mirrored verbatim (union on merge). Channel /
-    // category lists need identity-aware merging and stay explicit below.
+    // Keyword-style lists, mirrored verbatim. Channel and category lists need
+    // identity-aware merging and are named in mergeLists().
     const SIMPLE_LIST_FIELDS = [
         'hiddenVideoIds', 'blockedKeywords', 'twitchBlockedKeywords',
         'twitchBlockedTags', 'twitchHighlightKeywords',
@@ -379,9 +407,9 @@
 
     // Collection data is quota-aware: retain collection/group structure and a
     // bounded number of channel identities rather than letting one large local
-    // library crowd every other synced list out of the browser's sync quota.
+    // library crowd every other synced list out of the sync quota.
     function collectionsForSync(collections) {
-        let remaining = 300;
+        let remaining = SYNC_CHANNEL_CAP;
         return collections.map(collection => {
             const channels = collection.channels.slice(0, remaining);
             remaining -= channels.length;
@@ -390,8 +418,8 @@
     }
 
     function sidebarForSync(sidebar) {
-        let remaining = 300;
-        const favorites = sidebar.favorites.slice(0, Math.min(150, remaining));
+        let remaining = SYNC_CHANNEL_CAP;
+        const favorites = sidebar.favorites.slice(0, SYNC_FAVORITE_CAP);
         remaining -= favorites.length;
         const groups = sidebar.groups.map(group => {
             const channels = group.channels.slice(0, remaining);
@@ -400,6 +428,7 @@
         });
         return { favorites, groups };
     }
+
     function listsOf(data) {
         const d = YTB.normalize(data);
         const out = {
@@ -435,6 +464,12 @@
         try { await api.storage.local.set({ ytbSyncStatus: s }); } catch (e) { /* ignore */ }
     }
 
+    function checksum(str) {
+        let hash = 5381;
+        for (let i = 0; i < str.length; i++) hash = ((hash << 5) + hash + str.charCodeAt(i)) | 0;
+        return hash;
+    }
+
     async function readSync() {
         const meta = (await api.storage.sync.get(META_KEY))[META_KEY];
         if (!meta || !meta.chunks) return null;
@@ -443,8 +478,17 @@
         const parts = await api.storage.sync.get(keys);
         let str = '';
         for (let i = 0; i < meta.chunks; i++) str += parts[CHUNK_PREFIX + i] || '';
+        // No check: this ytbSyncMeta is from a version before 4.9. That one writes
+        // no leading spaces, so here its chunks stand beside some of ours, and
+        // entries are missing in between.
+        const mixed = meta.check == null && str.startsWith(' ');
+        str = str.trimStart();          // see pushSync()
+        // Keys arrive one by one, so this can still be half of a write.
+        if (meta.check != null && meta.check !== checksum(str)) return { torn: true, device: meta.device || '' };
         try {
-            return { str, lists: JSON.parse(str), updatedAt: meta.updatedAt || 0 };
+            const lists = JSON.parse(str);
+            if (!lists || typeof lists !== 'object') return null;
+            return { str, lists, mixed, clock: meta.clock || null, device: meta.device || '' };
         } catch (e) {
             return null;
         }
@@ -470,108 +514,230 @@
         return parts;
     }
 
-    async function pushSync(str) {
-        const prev = (await api.storage.sync.get(META_KEY))[META_KEY];
-        const parts = syncChunks(str);
-        const chunks = parts.length;
-        const items = { [META_KEY]: { chunks, updatedAt: Date.now() } };
-        parts.forEach((part, i) => { items[CHUNK_PREFIX + i] = part; });
-        lastPushedStr = str;
-        await api.storage.sync.set(items);
-        if (prev && prev.chunks > chunks) {
-            const stale = [];
-            for (let i = chunks; i < prev.chunks; i++) stale.push(CHUNK_PREFIX + i);
-            await api.storage.sync.remove(stale);
+    // Sync merges key by key: where the server has a new value it wins, any
+    // other key keeps the one of this device. So every write changes every
+    // key, those a short list does not need included. Then one whole write
+    // wins, and never half of it beside half of another. Leading spaces shift
+    // all the chunks, and JSON ignores them; the count of all writes so far
+    // differs from that of any write this one follows. By eight each time, which
+    // is more than any character takes: 7999 and 8000 bytes can both end before
+    // the same quote. And never none, because readSync() goes by them.
+    async function pushSync(str, device, clock) {
+        const count = Object.values(clock).reduce((sum, n) => sum + n, 0);
+        const parts = syncChunks(' '.repeat(8 + count * 8 % 199) + str);
+        if (parts.length > MAX_CHUNKS) throw new Error('QUOTA_BYTES quota exceeded');
+        const items = { [META_KEY]: { chunks: parts.length, updatedAt: Date.now(), check: checksum(str), device, clock } };
+        for (let i = 0; i < MAX_CHUNKS; i++) {
+            items[CHUNK_PREFIX + i] = i < parts.length ? parts[i] : '-' + count + device;
         }
-        await setSyncStatus({ ok: true, at: Date.now() });
+        await api.storage.sync.set(items);
     }
 
     function syncFailed(err) {
         // Most likely QUOTA_BYTES exceeded on very large lists.
-        setSyncStatus({ ok: false, error: String(err && err.message || err), at: Date.now() });
+        return setSyncStatus({ ok: false, error: String(err && err.message || err), at: Date.now() });
     }
 
-    // Union-merge local and remote lists (used at startup / when enabling),
-    // then push the result so both sides converge.
-    async function initialMerge() {
-        const local = await getLocal();
-        const remote = await readSync();
-        const merged = YTB.normalize(local);
-        if (remote && remote.lists) {
-            const inc = YTB.normalize(remote.lists);
-            for (const c of inc.blockedChannels) {
-                if (!merged.blockedChannels.some(x => YTB.sameChannel(x, c))) {
-                    merged.blockedChannels.push(c);
-                }
-            }
-            for (const c of inc.twitchBlockedChannels) {
-                if (!merged.twitchBlockedChannels.some(x => YTB.sameTwitchChannel(x, c))) {
-                    merged.twitchBlockedChannels.push(c);
-                }
-            }
-            for (const c of inc.twitchBlockedCategories) {
-                if (!merged.twitchBlockedCategories.some(x => YTB.sameTwitchCategory(x, c))) {
-                    merged.twitchBlockedCategories.push(c);
-                }
-            }
-            for (const f of SIMPLE_LIST_FIELDS) {
-                const set = new Set(merged[f]);
-                inc[f].forEach(k => set.add(k));
-                merged[f] = [...set];
-            }
-            const features = YTB.mergeImport(merged, {
-                ytCollections: inc.ytCollections,
-                twitchSidebar: inc.twitchSidebar
-            }).data;
-            merged.ytCollections = features.ytCollections;
-            merged.twitchSidebar = features.twitchSidebar;
-        }
-        const str = listsOf(merged);
-        if (str !== listsOf(local)) {
-            lastAppliedStr = str;
-            await api.storage.local.set({ data: dataOnly(merged) });
-        }
-        await pushSync(str);
+    /* ---- three-way merge ---- */
+    // `same` tells whether two entries are one channel or category (see
+    // YTB.finder); keywords and video IDs are compared as they are.
+    const sameKey = Object.assign((a, b) => a.key.toLowerCase() === b.key.toLowerCase(), { fields: ['key'] });
+    const sameLogin = Object.assign((a, b) => a.login === b.login, { fields: ['login'] });
+
+    function finder(list, same) {
+        if (same) return YTB.finder(list, same).has;
+        const known = new Set(list);
+        return item => known.has(item);
     }
 
-    async function applyRemote() {
-        const local = await getLocal();
-        if (!local.settings.syncBlockLists) return;
-        const remote = await readSync();
-        if (!remote || !remote.lists) return;
-        if (remote.str === lastPushedStr) return;        // our own write echoing
-        if (remote.str === listsOf(local)) return;       // already identical
+    // common: the entries both sides last shared, or null when that is not
+    // known (then nothing counts as removed). cut: the other side sent only
+    // part of its list, so an entry it lacks was not necessarily removed.
+    function mergeList(common, local, remote, same, cut) {
+        const inLocal = finder(local, same);
+        const inRemote = finder(remote, same);
+        const inCommon = common ? finder(common, same) : () => false;
+        return remote.filter(item => inLocal(item) || !inCommon(item))
+            .concat(local.filter(item => !inRemote(item) && (cut || !inCommon(item))));
+    }
+
+    function mergeGroups(common, local, remote, same, cut) {
+        const byId = list => new Map((list || []).map(group => [group.id, group]));
+        // Name, colour, collapsed: everything but the members.
+        const face = group => Object.assign({}, group, { channels: null });
+        const were = byId(common), mine = byId(local), theirs = byId(remote);
+        const out = [];
+        for (const group of remote) {
+            const own = mine.get(group.id);
+            const was = were.get(group.id);
+            if (!own) {
+                if (!was) out.push(group);          // new on the other side, else removed here
+                continue;
+            }
+            const changedHere = !!was && JSON.stringify(face(own)) !== JSON.stringify(face(was));
+            out.push(Object.assign({}, changedHere ? own : group, {
+                channels: mergeList(common ? (was ? was.channels : []) : null, own.channels, group.channels, same, cut)
+            }));
+        }
+        for (const group of local) {
+            if (!theirs.has(group.id) && !were.has(group.id)) out.push(group);
+        }
+        return out;
+    }
+
+    const countChannels = groups => groups.reduce((n, group) => n + group.channels.length, 0);
+
+    // The local record with the changes of the other side merged in. A list
+    // the other side does not have at all (an older version wrote it) stays.
+    function mergeLists(local, lists, commonStr) {
         const next = YTB.normalize(local);
-        const inc = YTB.normalize(remote.lists);
-        next.blockedChannels = inc.blockedChannels;
-        next.twitchBlockedChannels = inc.twitchBlockedChannels;
-        next.twitchBlockedCategories = inc.twitchBlockedCategories;
-        next.ytCollections = inc.ytCollections;
-        next.twitchSidebar = inc.twitchSidebar;
-        for (const f of SIMPLE_LIST_FIELDS) next[f] = inc[f];
-        lastAppliedStr = listsOf(next);
-        await api.storage.local.set({ data: dataOnly(next) });
+        const inc = YTB.normalize(lists);
+        const was = commonStr ? YTB.normalize(JSON.parse(commonStr)) : null;
+        const sent = field => Object.prototype.hasOwnProperty.call(lists, field);
+        const list = (field, same) => {
+            if (sent(field)) next[field] = mergeList(was && was[field], next[field], inc[field], same);
+        };
+        list('blockedChannels', YTB.sameChannel);
+        list('twitchBlockedChannels', YTB.sameTwitchChannel);
+        list('twitchBlockedCategories', YTB.sameTwitchCategory);
+        SIMPLE_LIST_FIELDS.forEach(field => list(field));
+        if (sent('ytCollections')) {
+            next.ytCollections = mergeGroups(was && was.ytCollections, next.ytCollections, inc.ytCollections,
+                sameKey, countChannels(inc.ytCollections) >= SYNC_CHANNEL_CAP);
+        }
+        if (sent('twitchSidebar')) {
+            const side = inc.twitchSidebar;
+            next.twitchSidebar = {
+                favorites: mergeList(was && was.twitchSidebar.favorites, next.twitchSidebar.favorites,
+                    side.favorites, sameLogin, side.favorites.length >= SYNC_FAVORITE_CAP),
+                groups: mergeGroups(was && was.twitchSidebar.groups, next.twitchSidebar.groups, side.groups,
+                    sameLogin, side.favorites.length + countChannels(side.groups) >= SYNC_CHANNEL_CAP)
+            };
+        }
+        return YTB.normalize(next);
+    }
+
+    // Does revision a contain everything revision b contains?
+    const covers = (a, b) => !!a && !!b && Object.keys(b).every(key => (a[key] || 0) >= b[key]);
+
+    // normalize() dates an undated entry with the current time, so dates alone
+    // must never count as a difference: every pass would write again.
+    const undated = str => str.replace(/"addedAt":\d+/g, '');
+
+    function commonLists(base, remote) {
+        if (remote.str === base.str || covers(remote.clock, base.clock)) return base.str;
+        const shared = base.shared;
+        // Versions before 4.9 write no clock, but always on top of what the server held.
+        if (shared && (!remote.clock || remote.str === shared.str || covers(remote.clock, shared.clock))) return shared.str;
+        return '';
+    }
+
+    // Versions before 4.9 rewrite only the keys that changed, which can leave
+    // the server with half of one device's write beside half of another's. If
+    // both wrote again, each would win the same half as before, every time. So
+    // the one whose ytbSyncMeta is there does, and the others wait for it, for
+    // an hour at most: it may be switched off.
+    function waitsForOther(remote, base) {
+        if (!remote || !remote.torn || !remote.device || remote.device === base.device) return 0;
+        const waited = Date.now() - (base.tornAt || Date.now());
+        return waited >= 0 && waited < TORN_WAIT ? TORN_WAIT - waited : 0;
+    }
+
+    // One pass: take in what sync holds, then write back what it lacks. Works
+    // from storage alone, so a restarted background page, a failed write or a
+    // change made while another one was on its way needs no special handling.
+    // union: sync was just switched on, so nothing counts as removed.
+    async function reconcile(union) {
+        let remote = await readSync();
+        const stored = await api.storage.local.get(['data', BASE_KEY]);
+        const local = YTB.normalize(stored.data);
+        if (!local.settings.syncBlockLists) return;
+        const base = Object.assign({
+            device: crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : Math.random().toString(36).slice(2, 10),
+            count: 0, clock: {}, str: '', shared: null
+        }, stored[BASE_KEY]);
+        const items = {};
+        const wait = waitsForOther(remote, base);
+        if (wait) {
+            if (!base.tornAt) await api.storage.local.set({ [BASE_KEY]: Object.assign(base, { tornAt: Date.now() }) });
+            scheduleSync(wait);
+            return;
+        }
+        if (remote && remote.torn) {
+            remote = null;
+            base.tornAt = Date.now();           // the next wait, if this write is torn too
+        } else if (base.tornAt) {
+            delete base.tornAt;
+            items[BASE_KEY] = base;
+        }
+
+        let next = local;
+        let theirs = '';
+        if (remote) {
+            const lists = YTB.normalize(remote.lists);
+            theirs = listsOf(lists);
+            const common = union || remote.mixed ? '' : commonLists(base, remote);
+            // Nothing new on the other side: the local lists stand as they
+            // are, order and names included.
+            if (!common || common !== remote.str) {
+                next = mergeLists(local, Object.fromEntries(Object.keys(remote.lists)
+                    .filter(field => field in lists).map(field => [field, lists[field]])), common);
+            }
+        }
+        const mine = listsOf(next);
+        if (mine !== listsOf(local) || JSON.stringify(next.ytCollections) !== JSON.stringify(local.ytCollections) ||
+            JSON.stringify(next.twitchSidebar) !== JSON.stringify(local.twitchSidebar)) items.data = dataOnly(next);
+        const revision = remote && { clock: remote.clock, str: remote.str };
+        if (remote && remote.device !== base.device && JSON.stringify(revision) !== JSON.stringify(base.shared)) {
+            base.shared = revision;
+            base.str = remote.str;
+            base.clock = remote.clock || base.clock;
+            items[BASE_KEY] = base;
+        }
+        if (Object.keys(items).length) await api.storage.local.set(items);
+
+        if (undated(mine) !== undated(theirs)) {
+            const clock = Object.assign({}, base.clock);
+            for (const [key, n] of Object.entries(remote && remote.clock || {})) clock[key] = Math.max(clock[key] || 0, n);
+            clock[base.device] = ++base.count;
+            await pushSync(mine, base.device, clock);
+            await api.storage.local.set({ [BASE_KEY]: Object.assign(base, { clock, str: mine }) });
+        }
         await setSyncStatus({ ok: true, at: Date.now() });
+    }
+
+    // One at a time: each pass starts from what the one before it stored.
+    function syncLists(union) {
+        syncRun = syncRun.then(() => reconcile(union)).catch(syncFailed);
+        return syncRun;
+    }
+
+    function scheduleSync(delay) {
+        clearTimeout(syncTimer);
+        syncTimer = setTimeout(() => syncLists(false), delay);
     }
 
     api.storage.onChanged.addListener((changes, area) => {
         if (area === 'local' && changes.data) {
-            const d = YTB.normalize(changes.data.newValue);
-            if (!d.settings.syncBlockLists) return;
-            const oldD = changes.data.oldValue ? YTB.normalize(changes.data.oldValue) : null;
-            if (!oldD || !oldD.settings.syncBlockLists) {
-                // Sync was just switched on: one-time union of both sides.
-                initialMerge().catch(syncFailed);
+            const next = YTB.normalize(changes.data.newValue);
+            const old = changes.data.oldValue ? YTB.normalize(changes.data.oldValue) : null;
+            if (!next.settings.syncBlockLists) {
+                // Switched off: keep no second copy of the lists around.
+                if (old && old.settings.syncBlockLists) {
+                    clearTimeout(syncTimer);
+                    syncRun = syncRun.then(() => api.storage.local.remove(BASE_KEY)).catch(() => {});
+                }
                 return;
             }
-            const str = listsOf(d);
-            if (str === lastAppliedStr || str === lastPushedStr) return;
-            clearTimeout(pushTimer);
-            pushTimer = setTimeout(() => pushSync(str).catch(syncFailed), 2000);
+            if (!old || !old.settings.syncBlockLists) {
+                // Sync was just switched on: one-time union of both sides.
+                syncLists(true);
+                return;
+            }
+            if (listsOf(next) !== listsOf(old)) scheduleSync(2000);
         } else if (area === 'sync' && (changes[META_KEY] || Object.keys(changes).some(k => k.startsWith(CHUNK_PREFIX)))) {
             // Sync writes arrive as several key changes; coalesce them.
-            clearTimeout(applyTimer);
-            applyTimer = setTimeout(() => applyRemote().catch(() => {}), 500);
+            scheduleSync(500);
         }
     });
 
@@ -607,7 +773,7 @@
         try { await migrateSplitRecords(); } catch (e) { /* retried on the next start */ }
         try {
             const local = await getLocal();
-            if (local.settings.syncBlockLists) await initialMerge();
+            if (local.settings.syncBlockLists) await syncLists(false);
         } catch (e) { /* ignore */ }
     })();
 })();

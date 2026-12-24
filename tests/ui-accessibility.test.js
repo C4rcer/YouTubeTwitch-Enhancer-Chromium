@@ -107,4 +107,65 @@ test('legacy speed listeners defer to enabled configurable bindings', () => {
     assert.match(read('src/twitch.js'), /sharedInputActionsEnabled[\s\S]+twSpeedHotkeys/);
     assert.match(read('src/settings-enhancements.js'), /hasSpeedBinding/);
 });
+
+/* ---- colours (WCAG 2: 4.5 for text, 3 for the edge of a field) ---- */
+
+// The custom properties of the first rule with exactly this selector.
+function palette(css, selector) {
+    const start = css.indexOf(selector + ' {');
+    assert.ok(start >= 0, 'no rule for ' + selector);
+    const body = css.slice(css.indexOf('{', start) + 1, css.indexOf('}', start));
+    return Object.fromEntries([...body.matchAll(/--([\w-]+):\s*([^;]+);/g)]
+        .map(([, name, value]) => [name, (value.match(/#[0-9a-f]{3,6}\b/i) || [value])[0]]));
+}
+const channels = hex => (hex.length === 4 ? [...hex.slice(1)].map(c => c + c) : hex.slice(1).match(/../g)).map(c => parseInt(c, 16));
+function contrast(first, second) {
+    const [light, dark] = [first, second].map(color => {
+        const [r, g, b] = channels(color).map(v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }).sort((a, b) => b - a);
+    return (light + 0.05) / (dark + 0.05);
+}
+const darker = (color, part) => '#' + channels(color).map(v => Math.round(v * part).toString(16).padStart(2, '0')).join('');
+
+test('colours of the settings pages and the popup can be read in both themes', () => {
+    const ui = read('src/ui.css'), twitch = read('src/twitch-options.html');
+    const dark = palette(ui, ':root'), light = Object.assign({}, dark, palette(ui, ':root[data-theme="light"]'));
+    const system = ':root:not([data-theme]), :root[data-theme="system"]';
+    assert.deepEqual(palette(ui, ':root[data-theme="dark"]'), Object.fromEntries(Object.entries(dark).filter(([name]) => name !== 'danger')));
+    assert.deepEqual(palette(ui, system), palette(ui, ':root[data-theme="light"]'), 'the system theme is one of the two');
+    assert.deepEqual(palette(twitch, system), palette(twitch, ':root[data-theme="light"]'));
+    for (const [name, own] of Object.entries({
+        'YouTube dark': dark, 'YouTube light': light,
+        'Twitch dark': Object.assign({}, dark, palette(twitch, ':root, :root[data-theme]')),
+        'Twitch light': Object.assign({}, light, palette(twitch, ':root[data-theme="light"]'))
+    })) {
+        const c = Object.assign({ hover: darker(own['accent-fill'], 0.85) }, own);
+        if (!c.danger.startsWith('#')) c.danger = c.accent;     // var(--accent)
+        for (const [front, back, least] of [
+            [c.text, c.bg, 4.5], [c.muted, c.bg, 4.5], [c.muted, c['panel-2'], 4.5], [c['accent-2'], c.bg, 4.5],
+            [c['accent-2'], c['panel-2'], 4.5], [c.danger, c.bg, 4.5], [c.danger, c['panel-2'], 4.5], [c.ok, c.bg, 4.5],
+            ['#ffffff', c['accent-fill'], 4.5], ['#ffffff', darker(c['accent-fill'], 0.85), 4.5], [c.bg, c.ok, 4.5],
+            [c['field-border'], c.bg, 3]
+        ]) assert.ok(contrast(front, back) >= least, name + ': ' + front + ' on ' + back + ' is ' + contrast(front, back).toFixed(2));
+    }
+    assert.match(ui, /button\.primary:hover \{ background: color-mix\(in srgb, var\(--accent-fill\) 85%, black\)/);
+});
+
+test('colours of the panels on YouTube can be read in both themes', () => {
+    const css = read('src/youtube-workspace.css');
+    const light = palette(css, ':root');
+    const dark = Object.assign({}, light, palette(css, 'html[dark], html[dark-theme], html[data-theme="dark"]'));
+    for (const [name, c] of [['light', light], ['dark', dark]]) {
+        for (const front of ['text', 'muted', 'accent', 'danger', 'success']) {
+            assert.ok(contrast(c['ytb-yw-' + front], c['ytb-yw-bg']) >= 4.5, name + ' ' + front);
+        }
+    }
+});
+
+test('a message that has faded away leaves no button to press', () => {
+    assert.match(read('src/content.css'), /#ytb-toast:not\(\.ytb-show\) \.ytb-undo,\s*#ytb-sb-notice:not\(\.ytb-show\) button \{\s*visibility: hidden;/);
+    assert.match(read('src/twitch.css'), /#ytbtw-toast:not\(\.ytbtw-show\) \.ytbtw-undo \{\s*visibility: hidden;/);
+});
+
 console.log('ui-accessibility: ' + passed + ' tests passed');

@@ -7,6 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const { fakeQualityPlayer, replayNavigationReset } = require('./quality-fixture');
+const { tileData } = require('./youtube-page.js');
 
 // Runs the MAIN-world helper against a fake page; send() is content.js's
 // postMessage of one request.
@@ -120,4 +121,93 @@ test('the MAIN-world helper reads and sets the player volume before dispatchEven
     assert.equal(volume, 95);
     delete player.getVolume;
     assert.equal(ask('ytb-volume-query'), null, 'no API: content.js falls back to the DOM');
+});
+
+// content.js's side of a question about a tile or the player.
+function askPage(page, what, target) {
+    let reply = null;
+    const onReply = event => { reply = event.detail; };
+    page.document.addEventListener('ytb-' + what + '-data', onReply);
+    page.document.dispatchEvent(Object.assign(new page.CustomEvent('ytb-' + what + '-query'), { target }));
+    page.document.removeEventListener('ytb-' + what + '-data', onReply);
+    return reply && JSON.parse(reply);
+}
+
+test('the MAIN-world helper hands over whose video a tile is, and no more', () => {
+    const page = loadPageQuality(null);
+    const people = [{ name: 'A', handle: 'a', id: 'UCaaaa' }, { name: 'B', handle: 'b', id: 'UCbbbb' }];
+    const tile = (more, inner) => Object.assign({ querySelector: () => inner || null }, more);
+    const lockup = tileData('lockup', people, 'BADGE_MEMBERS_ONLY');
+    const wanted = { metadata: lockup.metadata };
+    // Suggestions, whose plain `data` is an empty object; cells of a grid; an
+    // outer element that knows nothing about the tile in it.
+    assert.deepEqual(askPage(page, 'tile', tile({ rawProps: { data: () => lockup }, data: {} })), wanted);
+    assert.deepEqual(askPage(page, 'tile', tile({ rawProps: { data: () => tileData('cell', people, 'BADGE_MEMBERS_ONLY') } })), wanted);
+    assert.deepEqual(askPage(page, 'tile', tile({}, tile({ rawProps: { data: () => lockup } }))), wanted);
+    const search = tileData('search', people, 'BADGE_STYLE_TYPE_MEMBERS_ONLY');
+    assert.deepEqual(askPage(page, 'tile', tile({ data: Object.assign({ videoId: 'x', thumbnail: {} }, search) })), search);
+    for (const nothing of [{}, { data: {} }, { data: 'text' }, { rawProps: { data() { throw new Error('changed'); } } }]) {
+        assert.equal(askPage(page, 'tile', tile(nothing)), null);
+    }
+});
+
+test('the MAIN-world helper says whose video the player is on', () => {
+    const response = {
+        videoDetails: { videoId: 'v1', channelId: 'UCaaaa', author: 'A', shortDescription: 'long' },
+        microformat: { playerMicroformatRenderer: { ownerProfileUrl: 'http://www.youtube.com/@a', description: {} } }
+    };
+    const player = { getPlayerResponse: () => response };
+    const page = loadPageQuality(player);
+    assert.deepEqual(askPage(page, 'owner'), {
+        videoDetails: { videoId: 'v1', channelId: 'UCaaaa', author: 'A' },
+        microformat: { playerMicroformatRenderer: { ownerProfileUrl: 'http://www.youtube.com/@a' } }
+    });
+    delete response.microformat;
+    assert.equal(askPage(page, 'owner').videoDetails.channelId, 'UCaaaa');
+    player.getPlayerResponse = () => null;
+    assert.equal(askPage(page, 'owner'), null);
+    assert.equal(askPage(loadPageQuality(null), 'owner'), null);
+});
+
+test('the MAIN-world helper plays the original sound, and leaves a track picked by hand', () => {
+    const track = id => ({ getLanguageInfo: () => ({ getId: () => id }) });
+    const [german, french, original, unknown] = ['de.3', 'fr.3', 'en.4', 'und'].map(track);
+    let ad = true, vid = 'videoA', state = -1, now = unknown, tracks = [german, french, original];
+    const page = loadPageQuality({
+        classList: { contains: name => name === 'ad-showing' && ad },
+        getVideoData: () => ({ video_id: vid }), getPlayerState: () => state,
+        getAvailableAudioTracks: () => tracks, getAudioTrack: () => now, setAudioTrack(choice) { now = choice; }
+    });
+    const ask = id => { page.send({ type: 'ytb-original-audio', vid: id }); return now; };
+    assert.equal(ask('videoA') === unknown, true, 'behind an ad: a choice made now would be lost');
+    now = german;
+    assert.equal(ask('videoA') === original, true);
+    now = german;
+    [ad, state] = [false, 1];
+    assert.equal(ask('videoA') === original, true, 'once more when the video itself starts');
+    now = french;
+    assert.equal(ask('videoA') === french, true, 'picked by hand');
+    assert.equal(ask('videoB') === french, true, 'the player is still on the last video');
+    vid = 'videoB';
+    now = german;
+    assert.equal(ask('videoB') === original, true);
+    vid = 'videoC';
+    [tracks, now] = [[german, french], german];
+    assert.equal(ask('videoC') === german, true, 'no original among them');
+});
+
+test('the MAIN-world helper takes back a speed only while the player still has it', () => {
+    const video = { playbackRate: 1 };
+    let own = 1;
+    const page = loadPageQuality({
+        querySelector: () => video, getPlaybackRate: () => own,
+        setPlaybackRate(rate) { own = video.playbackRate = rate; }
+    });
+    const send = (rate, was) => { page.send({ type: 'ytb-set-rate', rate, was }); return [own, video.playbackRate]; };
+    assert.deepEqual(send(1.5), [1.5, 1.5]);
+    assert.deepEqual(send(1, 2), [1.5, 1.5], 'another speed was chosen since');
+    assert.deepEqual(send(1, 1.5), [1, 1]);
+    send(1.5);
+    video.playbackRate = 1.75;                  // by key: the player does not know it
+    assert.deepEqual(send(1, 1.5), [1, 1.75], 'this video keeps it, the next one plays at 1x');
 });

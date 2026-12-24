@@ -36,7 +36,7 @@
     const UNDO_KEYS = new Set(['settings', ...FEATURE_KEYS, ...YOUTUBE_LIST_KEYS, ...TWITCH_LIST_KEYS]);
     const ADVANCED_TITLES = Object.freeze([
         'watched history', 'community data', 'chat performance', 'clean-up extras',
-        'import / export', 'data, backup', 'diagnostics', 'input actions',
+        'data, backup', 'diagnostics', 'input actions',
         'playback profiles', 'settings presets'
     ]);
 
@@ -95,16 +95,28 @@
         return output;
     }
 
-    function applyUndoSnapshot(current, before) {
+    // Takes back what an action changed and nothing else. An entry from before
+    // 4.9.0 without its result can only be put back whole.
+    function applyUndoSnapshot(current, before, after) {
         const output = clone(current && typeof current === 'object' ? current : {});
         if (!before || typeof before !== 'object' || Array.isArray(before)) return output;
-        for (const [key, value] of Object.entries(before)) {
-            if (UNDO_KEYS.has(key)) output[key] = clone(value);
-        }
-        return output;
+        const known = value => Object.fromEntries(Object.entries(value).filter(([key]) => UNDO_KEYS.has(key)));
+        return after ? clone(Features.takenBack(output, known(before), known(after)))
+            : Object.assign(output, clone(known(before)));
     }
 
-    function parseChannelRules(value, profileIds) {
+    // The key the player looks for: a Twitch login, or handle:/id: on YouTube.
+    function ruleKey(YTB, site, text) {
+        if (site === 'twitch') return (YTB.parseTwitchChannelInput(text) || { login: '' }).login;
+        if (/^(?:handle|id):\S+$/i.test(text)) return text.toLowerCase();
+        const info = YTB.parseChannelInput(text) || {};
+        if (info.channelId) return 'id:' + info.channelId.toLowerCase();
+        const handle = info.handle || (/^[\p{L}\p{M}\p{N}_.\-\u00b7]{3,30}$/u.test(text) ? text : '');
+        return handle ? 'handle:' + handle.toLowerCase() : '';
+    }
+
+    // keyOf turns what was typed in front of the "=" into that key.
+    function parseChannelRules(value, profileIds, keyOf) {
         const valid = new Set(profileIds || []);
         const rules = {};
         const errors = [];
@@ -113,8 +125,10 @@
             const line = raw.trim();
             if (!line || line.startsWith('#')) return;
             const equals = line.indexOf('=');
-            const channel = cleanText(equals < 0 ? '' : line.slice(0, equals), 120).toLowerCase();
-            const profile = cleanText(equals < 0 ? '' : line.slice(equals + 1), 64).toLowerCase();
+            const typed = cleanText(equals < 0 ? '' : line.slice(0, equals), 120);
+            const channel = keyOf ? keyOf(typed) : typed.toLowerCase();
+            const wanted = cleanText(equals < 0 ? '' : line.slice(equals + 1), 64).toLowerCase();
+            const profile = valid.has(wanted) ? wanted : slug(wanted);
             if (!channel || !valid.has(profile)) {
                 errors.push({ line: index + 1, value: line });
                 return;
@@ -139,7 +153,7 @@
             },
             {
                 id: 'dearrow', name: 'DeArrow', active: !!(s.deArrowTitles || s.deArrowThumbs),
-                detail: 'The current video ID is sent for community title or thumbnail lookups.'
+                detail: 'Hashed video-ID prefixes are sent for title lookups; thumbnails are loaded with the video ID.'
             },
             {
                 id: 'ryd', name: 'Return YouTube Dislike', active: !!s.rydEnabled,
@@ -248,6 +262,32 @@
             element.classList.toggle('err', !!isError);
         };
 
+        // What each part of the page was last drawn from. A part is drawn
+        // again only when that changed: a save made anywhere else must not
+        // throw away half-typed values or the keyboard focus.
+        const drawn = new Map();
+        const isStale = (part, ...source) => {
+            const now = JSON.stringify(source);
+            if (drawn.get(part) === now) return false;
+            drawn.set(part, now);
+            return true;
+        };
+        const redraw = (part, draw) => { drawn.delete(part); draw(); };
+
+        // For handlers that save. When the browser refuses the write, the page
+        // goes back to what is stored, and no success message follows.
+        const saving = handler => async event => {
+            try { await handler(event); }
+            catch (error) {
+                data = await YTB.load().catch(() => data);
+                drawn.clear();
+                renderAll();
+                if (globalSaveStatus) {
+                    setStatus(globalSaveStatus, 'Could not save: ' + cleanText(String(error && error.message || error), 200), true);
+                }
+            }
+        };
+
         const section = (title, description, advanced) => {
             const content = node('div', { class: 'ytb-section-content' });
             if (description) content.append(node('p', { class: 'muted ytb-section-description', text: description }));
@@ -260,7 +300,7 @@
 
         const actionBeforeKeys = (keys) => [...new Set(keys.filter(key => UNDO_KEYS.has(key)))];
         async function updateData(label, keys, mutator) {
-            if (globalSaveStatus) globalSaveStatus.textContent = 'Saving…';
+            if (globalSaveStatus) setStatus(globalSaveStatus, 'Saving…');
             const latest = await YTB.load();
             const safeKeys = actionBeforeKeys(keys);
             const before = snapshot(latest, safeKeys);
@@ -342,20 +382,10 @@
                 item.id = id;
                 if (collapsedSections.has(id)) item.classList.add('ytb-collapsed');
                 if (!heading.querySelector('.ytb-collapse')) {
-                    const isCollapsed = item.classList.contains('ytb-collapsed');
-                    const collapse = node('button', {
-                        type: 'button', class: 'ytb-collapse',
-                        'aria-expanded': String(!isCollapsed),
-                        'aria-label': (isCollapsed ? 'Expand ' : 'Collapse ') + title,
-                        title: isCollapsed ? 'Expand section' : 'Collapse section',
-                        text: isCollapsed ? '▸' : '▾'
-                    });
+                    const collapse = node('button', { type: 'button', class: 'ytb-collapse' });
                     collapse.addEventListener('click', () => {
                         const collapsed = item.classList.toggle('ytb-collapsed');
-                        collapse.setAttribute('aria-expanded', String(!collapsed));
-                        collapse.textContent = collapsed ? '▸' : '▾';
-                        collapse.title = collapsed ? 'Expand section' : 'Collapse section';
-                        collapse.setAttribute('aria-label', (collapsed ? 'Expand ' : 'Collapse ') + title);
+                        markCollapse(item);
                         if (collapsed) collapsedSections.add(id); else collapsedSections.delete(id);
                         persistCollapsedSections();
                     });
@@ -367,15 +397,31 @@
             applyFilters();
         }
 
+        // While a search is on, every section it finds is open.
+        function markCollapse(item) {
+            const collapse = item.querySelector('.ytb-collapse');
+            if (!collapse) return;
+            const searching = !!search.value.trim();
+            const collapsed = item.classList.contains('ytb-collapsed') && !searching;
+            const words = (collapsed ? 'Expand ' : 'Collapse ');
+            collapse.disabled = searching;
+            collapse.textContent = collapsed ? '▸' : '▾';
+            collapse.title = words + 'section';
+            collapse.setAttribute('aria-expanded', String(!collapsed));
+            collapse.setAttribute('aria-label', words + item.dataset.ytbTitle);
+        }
+
         function applyFilters() {
             const mode = data.settings.settingsMode === 'advanced' ? 'advanced' : 'basic';
             const query = search.value;
             let visible = 0;
+            doc.body.classList.toggle('ytb-searching', !!query.trim());
             const sections = [...doc.querySelectorAll('.ytb-settings-section')];
             for (const item of sections) {
                 const searchMatch = matchesSearch(item.dataset.ytbTitle, item.textContent, query);
                 const modeMatch = mode === 'advanced' || !item.classList.contains('ytb-advanced') || !!query.trim();
                 item.classList.toggle('ytb-search-hidden', !(searchMatch && modeMatch));
+                markCollapse(item);
                 const link = toc.querySelector('a[href="#' + item.id + '"]');
                 if (link) link.classList.toggle('hidden', !(searchMatch && modeMatch));
                 if (searchMatch && modeMatch) visible++;
@@ -389,9 +435,9 @@
                 ? data.settings.settingsTheme : 'system';
         }
         search.addEventListener('input', applyFilters);
-        basicButton.addEventListener('click', () => updateData('Changed settings detail to Basic', ['settings'], current => { current.settings.settingsMode = 'basic'; }));
-        advancedButton.addEventListener('click', () => updateData('Changed settings detail to Advanced', ['settings'], current => { current.settings.settingsMode = 'advanced'; }));
-        themeSelect.addEventListener('change', () => updateData('Changed settings theme', ['settings'], current => { current.settings.settingsTheme = themeSelect.value; }));
+        basicButton.addEventListener('click', saving(() => updateData('Changed settings detail to Basic', ['settings'], current => { current.settings.settingsMode = 'basic'; })));
+        advancedButton.addEventListener('click', saving(() => updateData('Changed settings detail to Advanced', ['settings'], current => { current.settings.settingsMode = 'advanced'; })));
+        themeSelect.addEventListener('change', saving(() => updateData('Changed settings theme', ['settings'], current => { current.settings.settingsTheme = themeSelect.value; })));
 
         const enhancementRoot = node('div', { id: 'ytb-enhancements-root' });
         const footer = doc.querySelector('.footer');
@@ -414,10 +460,10 @@
         for (const [key, label, detail] of siteFeatureDefinitions) {
             const input = node('input', { type: 'checkbox' });
             siteFeatureInputs.set(key, input);
-            input.addEventListener('change', () => updateData(
+            input.addEventListener('change', saving(() => updateData(
                 (input.checked ? 'Enabled ' : 'Disabled ') + label,
                 ['settings'], current => { current.settings[key] = input.checked; }
-            ));
+            )));
             siteFeaturesSection.content.append(node('label', { class: 'toggle' }, [
                 input, node('span', { class: 't-text' }, [
                     node('b', { text: label }), node('small', { text: detail })
@@ -430,11 +476,12 @@
                 type: 'number', min: '1', max: '60', step: '1',
                 'aria-label': 'Twitch VOD and clip seek step in seconds'
             });
-            twitchSeekStep.addEventListener('change', () => updateData(
-                'Changed Twitch seek step', ['settings'], current => {
+            twitchSeekStep.addEventListener('change', saving(async () => {
+                await updateData('Changed Twitch seek step', ['settings'], current => {
                     current.settings.twSeekStep = YTB.clampInt(twitchSeekStep.value, 1, 60, 10);
-                }
-            ));
+                });
+                twitchSeekStep.value = data.settings.twSeekStep;
+            }));
             siteFeaturesSection.content.append(node('div', { class: 'row spread' }, [
                 node('span', { text: 'VOD/clip seek step (seconds)' }), twitchSeekStep
             ]));
@@ -442,7 +489,7 @@
         enhancementRoot.append(siteFeaturesSection.root);
         function renderSiteFeatures() {
             for (const [key, input] of siteFeatureInputs) input.checked = data.settings[key] !== false;
-            if (twitchSeekStep) twitchSeekStep.value = data.settings.twSeekStep;
+            if (twitchSeekStep) YTB.showValue(twitchSeekStep, data.settings.twSeekStep);
         }
         /* ---------------- C1: configurable input actions ---------------- */
         const bindingsSection = section('Input actions', 'Assign keyboard, auxiliary-mouse, or wheel gestures. Bindings are ignored while you type in a field.', true);
@@ -460,6 +507,7 @@
 
         function renderBindings() {
             const all = F.normalizeInputBindings(data.inputBindings);
+            if (!isStale('bindings', all[site])) return;
             bindingDraft = clone(all);
             const current = bindingDraft[site];
             bindingsEnabled.checked = current.enabled;
@@ -474,26 +522,28 @@
                     placeholder: 'Click, then press keys', 'aria-label': action.label + ' keyboard binding'
                 });
                 keyInput.addEventListener('keydown', event => {
+                    // Tab must always lead out of the field.
+                    if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) return;
                     event.preventDefault();
                     if (event.key === 'Backspace' || event.key === 'Delete' || event.key === 'Escape') {
-                        delete current.keyboard[action.id]; keyInput.value = ''; validateBindings(); return;
+                        delete current.keyboard[action.id]; keyInput.value = ''; validateBindings(true); return;
                     }
                     const chord = F.eventToChord(event);
-                    if (chord) { current.keyboard[action.id] = chord; keyInput.value = chord; validateBindings(); }
+                    if (chord) { current.keyboard[action.id] = chord; keyInput.value = chord; validateBindings(true); }
                 });
                 const mouse = node('select', { 'aria-label': action.label + ' mouse binding' });
                 [['', 'None'], ['Mouse1', 'Middle'], ['Mouse3', 'Back'], ['Mouse4', 'Forward']].forEach(([value, label]) => mouse.append(node('option', { value, text: label })));
                 mouse.value = current.mouse[action.id] || '';
                 mouse.addEventListener('change', () => {
                     if (mouse.value) current.mouse[action.id] = mouse.value; else delete current.mouse[action.id];
-                    validateBindings();
+                    validateBindings(true);
                 });
                 const wheel = node('select', { 'aria-label': action.label + ' wheel binding' });
                 [['', 'None'], ['WheelUp', 'Wheel up'], ['WheelDown', 'Wheel down']].forEach(([value, label]) => wheel.append(node('option', { value, text: label })));
                 wheel.value = current.wheel[action.id] || '';
                 wheel.addEventListener('change', () => {
                     if (wheel.value) current.wheel[action.id] = wheel.value; else delete current.wheel[action.id];
-                    validateBindings();
+                    validateBindings(true);
                 });
                 bindingsTable.append(node('div', { class: 'ytb-binding-row' }, [
                     node('span', { text: action.label }), keyInput, mouse, wheel
@@ -502,37 +552,45 @@
             validateBindings();
         }
 
-        function validateBindings() {
+        function validateBindings(changed) {
             bindingDraft[site].enabled = bindingsEnabled.checked;
             const conflicts = F.bindingConflicts(bindingDraft, site);
             const reserved = Object.values(bindingDraft[site].keyboard).filter(value => F.isReservedChord(value));
             const messages = [];
             if (conflicts.length) messages.push(conflicts.map(item => item.gesture + ' is assigned more than once').join('; '));
             if (reserved.length) messages.push('Browser-reserved shortcut: ' + [...new Set(reserved)].join(', '));
-            setStatus(bindingsWarning, messages.join('. '), !!messages.length);
+            // "Bindings saved." outlives the drawing after a save, not the next change.
+            if (changed || messages.length || bindingsWarning.classList.contains('err')) {
+                setStatus(bindingsWarning, messages.join('. '), !!messages.length);
+            }
             saveBindings.disabled = !!messages.length;
         }
         bindingsEnabled.addEventListener('change', validateBindings);
-        saveBindings.addEventListener('click', async () => {
+        const speedBindings = bindings => F.INPUT_TYPES.flatMap(type =>
+            ['speedDown', 'speedUp', 'speedReset'].map(action => bindings[type][action] || ''));
+        saveBindings.addEventListener('click', saving(async () => {
             validateBindings();
             if (saveBindings.disabled) return;
             await updateData('Updated ' + site + ' input actions', ['inputBindings', 'settings'], current => {
-                const normalized = F.normalizeInputBindings(bindingDraft);
-                current.inputBindings[site] = normalized[site];
-                const speedActions = new Set(['speedDown', 'speedUp', 'speedReset']);
-                const hasSpeedBinding = ['keyboard', 'mouse', 'wheel'].some(type =>
-                    Object.keys(normalized[site][type]).some(action => speedActions.has(action)));
+                const next = F.normalizeInputBindings(bindingDraft)[site];
+                const speed = speedBindings(next);
+                // A new speed shortcut is meant to work, so it switches the
+                // speed keys on. Saving any other one leaves the switch alone.
+                const hasSpeedBinding = speed.some(Boolean) &&
+                    JSON.stringify(speed) !== JSON.stringify(speedBindings(F.normalizeInputBindings(current.inputBindings)[site]));
+                current.inputBindings[site] = next;
                 if (hasSpeedBinding) current.settings[site === 'youtube' ? 'ytSpeedHotkeys' : 'twSpeedHotkeys'] = true;
             });
             setStatus(bindingsWarning, 'Bindings saved.');
-        });
-        resetBindings.addEventListener('click', async () => {
+        }));
+        resetBindings.addEventListener('click', saving(async () => {
             await updateData('Restored ' + site + ' input defaults', ['inputBindings', 'settings'], current => {
                 current.inputBindings[site] = F.defaultInputBindings()[site];
                 current.settings[site === 'youtube' ? 'ytSpeedHotkeys' : 'twSpeedHotkeys'] = true;
             });
+            redraw('bindings', renderBindings);     // also when only the draft differed
             setStatus(bindingsWarning, 'Default bindings restored.');
-        });
+        }));
 
         /* ---------------- C2: profiles and per-channel rules ---------------- */
         const profilesSection = section('Playback profiles', 'Profiles can control speed, boost, quality, captions and compressor state globally or for a channel.', true);
@@ -552,13 +610,13 @@
             .forEach(([value, label]) => profileCompressor.append(node('option', { value, text: label })));
         const profileYouTube = node('input', { type: 'checkbox' });
         const profileTwitch = node('input', { type: 'checkbox' });
-        const newProfileName = node('input', { type: 'text', maxlength: '60', placeholder: 'New profile name' });
+        const newProfileName = node('input', { type: 'text', maxlength: '60', placeholder: 'New profile name', 'aria-label': 'New profile name' });
         const addProfile = node('button', { type: 'button', text: 'Add profile' });
         const saveProfile = node('button', { type: 'button', class: 'primary', text: 'Save profile' });
         const duplicateProfile = node('button', { type: 'button', text: 'Duplicate' });
         const resetProfile = node('button', { type: 'button', text: 'Reset values' });
         const deleteProfile = node('button', { type: 'button', class: 'danger', text: 'Delete profile' });
-        const rules = node('textarea', { rows: '5', spellcheck: 'false', placeholder: 'channel-key = profile-id' });
+        const rules = node('textarea', { rows: '5', spellcheck: 'false', 'aria-label': 'Channel rules', placeholder: (site === 'twitch' ? 'channelname' : '@handle') + ' = profile-id' });
         const saveRules = node('button', { type: 'button', text: 'Save channel rules' });
         const profileStatus = node('div', { class: 'status', 'aria-live': 'polite' });
         profilesSection.content.append(
@@ -567,7 +625,7 @@
                 node('label', {}, ['Active on ' + site, activeProfile]),
                 node('label', {}, ['Name', profileName]),
                 node('label', {}, ['Speed', profileSpeed]),
-                node('label', {}, ['Volume boost', profileBoost]),
+                node('label', {}, ['Volume boost (1 to 5; 2 = 200%)', profileBoost]),
                 node('label', {}, ['Quality', profileQuality]),
                 node('label', {}, ['Captions', profileCaptions]),
                 node('label', {}, ['Compressor', profileCompressor])
@@ -578,7 +636,8 @@
             node('div', { class: 'row' }, [saveProfile, duplicateProfile, resetProfile, deleteProfile]),
             node('div', { class: 'row ytb-add-profile' }, [newProfileName, addProfile]),
             node('h3', { text: 'Per-channel overrides' }),
-            node('p', { class: 'muted', text: 'One rule per line. Use the stable channel key shown by the site tools, followed by a profile ID.' }),
+            node('p', { class: 'muted', text: 'One rule per line: ' + (site === 'twitch' ? 'channel name' : '@handle') +
+                ' = profile ID. The ID is the part in brackets under “Edit profile”.' }),
             rules, saveRules, profileStatus
         );
         enhancementRoot.append(profilesSection.root);
@@ -586,49 +645,68 @@
         function renderProfiles() {
             const profiles = F.normalizePlaybackProfiles(data.playbackProfiles);
             if (!profiles.some(profile => profile.id === selectedProfileId)) selectedProfileId = 'default';
-            profileSelect.replaceChildren(); activeProfile.replaceChildren();
-            for (const profile of profiles) {
-                profileSelect.append(node('option', { value: profile.id, text: profile.name + ' (' + profile.id + ')' }));
-                if (profile.sites.includes(site)) activeProfile.append(node('option', { value: profile.id, text: profile.name }));
+            // A profile that no longer covers this site is not used here.
+            const active = profiles.find(item => item.id === data.activePlaybackProfiles[site] && item.sites.includes(site));
+            const activeId = active ? active.id : 'default';
+            if (isStale('profile lists', profiles.map(item => [item.id, item.name, item.sites]), selectedProfileId, activeId)) {
+                profileSelect.replaceChildren(); activeProfile.replaceChildren();
+                for (const profile of profiles) {
+                    profileSelect.append(node('option', { value: profile.id, text: profile.name + ' (' + profile.id + ')' }));
+                    if (profile.sites.includes(site)) activeProfile.append(node('option', { value: profile.id, text: profile.name }));
+                }
+                profileSelect.value = selectedProfileId;
+                activeProfile.value = activeId;
             }
-            profileSelect.value = selectedProfileId;
-            activeProfile.value = data.activePlaybackProfiles[site] || 'default';
             const profile = profiles.find(item => item.id === selectedProfileId) || profiles[0];
-            profileName.value = profile.name;
-            profileSpeed.value = profile.speed == null ? '' : profile.speed;
-            profileBoost.value = profile.volumeBoost == null ? '' : profile.volumeBoost;
-            profileQuality.value = profile.quality;
-            profileCaptions.value = profile.captions;
-            profileCompressor.value = profile.compressor;
-            profileYouTube.checked = profile.sites.includes('youtube');
-            profileTwitch.checked = profile.sites.includes('twitch');
-            deleteProfile.disabled = profile.id === 'default';
-            rules.value = profileRulesText(data.channelPlaybackProfiles[site]);
+            if (isStale('profile', profile)) {
+                profileName.value = profile.name;
+                profileSpeed.value = profile.speed == null ? '' : profile.speed;
+                profileBoost.value = profile.volumeBoost == null ? '' : profile.volumeBoost;
+                profileQuality.value = profile.quality;
+                profileCaptions.value = profile.captions;
+                profileCompressor.value = profile.compressor;
+                profileYouTube.checked = profile.sites.includes('youtube');
+                profileTwitch.checked = profile.sites.includes('twitch');
+                deleteProfile.disabled = profile.id === 'default';
+            }
+            if (isStale('channel rules', data.channelPlaybackProfiles[site])) {
+                rules.value = profileRulesText(data.channelPlaybackProfiles[site]);
+            }
         }
+        const profilesFull = () => {
+            if (data.playbackProfiles.length < F.MAX_PROFILES) return false;
+            setStatus(profileStatus, 'Up to ' + F.MAX_PROFILES + ' profiles. Delete one first.', true);
+            return true;
+        };
         profileSelect.addEventListener('change', () => { selectedProfileId = profileSelect.value; renderProfiles(); });
-        activeProfile.addEventListener('change', () => updateData('Activated playback profile on ' + site, ['activePlaybackProfiles'], current => {
+        activeProfile.addEventListener('change', saving(() => updateData('Activated playback profile on ' + site, ['activePlaybackProfiles'], current => {
             current.activePlaybackProfiles[site] = activeProfile.value;
-        }));
-        addProfile.addEventListener('click', async () => {
+        })));
+        addProfile.addEventListener('click', saving(async () => {
             const name = cleanText(newProfileName.value, 60);
             if (!name) { setStatus(profileStatus, 'Enter a profile name.', true); return; }
+            if (profilesFull()) return;
             const base = slug(name, 'profile');
             let id = base;
             const ids = new Set(data.playbackProfiles.map(profile => profile.id));
             let n = 2; while (ids.has(id)) id = base + '-' + n++;
-            selectedProfileId = id;
             await updateData('Added playback profile ' + name, ['playbackProfiles'], current => {
                 const profile = F.defaultProfile(id, name); profile.sites = [site];
                 current.playbackProfiles.push(profile);
             });
+            selectedProfileId = id;
+            renderProfiles();
             newProfileName.value = '';
             setStatus(profileStatus, 'Profile added.');
-        });
-        saveProfile.addEventListener('click', async () => {
+        }));
+        saveProfile.addEventListener('click', saving(async () => {
             const sites = [];
             if (profileYouTube.checked) sites.push('youtube');
             if (profileTwitch.checked) sites.push('twitch');
             if (!sites.length) { setStatus(profileStatus, 'Select at least one site.', true); return; }
+            const outside = (input, low, high) => input.value !== '' && !(Number(input.value) >= low && Number(input.value) <= high);
+            if (outside(profileSpeed, 0.1, 8)) { setStatus(profileStatus, 'Speed goes from 0.1 to 8.', true); return; }
+            if (outside(profileBoost, 1, 5)) { setStatus(profileStatus, 'Volume boost goes from 1 to 5, and 5 is 500%.', true); return; }
             await updateData('Updated playback profile ' + selectedProfileId, ['playbackProfiles'], current => {
                 const profile = current.playbackProfiles.find(item => item.id === selectedProfileId);
                 if (!profile) return;
@@ -640,11 +718,12 @@
                 profile.captions = profileCaptions.value;
                 profile.compressor = profileCompressor.value;
             });
+            redraw('profile', renderProfiles);      // as it was stored
             setStatus(profileStatus, 'Profile saved.');
-        });
-        duplicateProfile.addEventListener('click', async () => {
+        }));
+        duplicateProfile.addEventListener('click', saving(async () => {
             const source = data.playbackProfiles.find(profile => profile.id === selectedProfileId);
-            if (!source) return;
+            if (!source || profilesFull()) return;
             const name = cleanText(source.name + ' Copy', 60);
             const base = slug(name, 'profile-copy');
             const ids = new Set(data.playbackProfiles.map(profile => profile.id));
@@ -661,8 +740,8 @@
             selectedProfileId = id;
             renderProfiles();
             setStatus(profileStatus, 'Profile duplicated.');
-        });
-        resetProfile.addEventListener('click', async () => {
+        }));
+        resetProfile.addEventListener('click', saving(async () => {
             const source = data.playbackProfiles.find(profile => profile.id === selectedProfileId);
             if (!source || !win.confirm('Reset this profile’s playback values? Its name and site assignments will be kept.')) return;
             await updateData('Reset playback profile ' + source.name, ['playbackProfiles'], current => {
@@ -672,12 +751,13 @@
                 reset.sites = profile.sites.slice();
                 Object.assign(profile, reset);
             });
+            redraw('profile', renderProfiles);
             setStatus(profileStatus, 'Profile values reset.');
-        });
-        deleteProfile.addEventListener('click', async () => {
+        }));
+        deleteProfile.addEventListener('click', saving(async () => {
             if (selectedProfileId === 'default') return;
             if (!win.confirm('Delete this profile and its channel rules?')) return;
-            const id = selectedProfileId; selectedProfileId = 'default';
+            const id = selectedProfileId;
             await updateData('Deleted playback profile ' + id,
                 ['playbackProfiles', 'activePlaybackProfiles', 'channelPlaybackProfiles'], current => {
                     current.playbackProfiles = current.playbackProfiles.filter(profile => profile.id !== id);
@@ -689,48 +769,66 @@
                     }
                 });
             setStatus(profileStatus, 'Profile deleted.');
-        });
-        saveRules.addEventListener('click', async () => {
+        }));
+        saveRules.addEventListener('click', saving(async () => {
             const ids = data.playbackProfiles.map(profile => profile.id);
-            const parsed = parseChannelRules(rules.value, ids);
+            const parsed = parseChannelRules(rules.value, ids, text => ruleKey(YTB, site, text));
             if (parsed.errors.length) {
-                setStatus(profileStatus, 'Fix invalid rule line' + (parsed.errors.length === 1 ? ' ' : 's ') + parsed.errors.map(item => item.line).join(', ') + '.', true);
+                setStatus(profileStatus, 'Fix invalid rule line' + (parsed.errors.length === 1 ? ' ' : 's ') + parsed.errors.map(item => item.line).join(', ') +
+                    ': ' + (site === 'twitch' ? 'channel name' : '@handle') + ' = profile ID.', true);
                 return;
             }
             await updateData('Updated ' + site + ' channel profile rules', ['channelPlaybackProfiles'], current => {
                 current.channelPlaybackProfiles[site] = parsed.rules;
             });
-            setStatus(profileStatus, 'Channel rules saved.');
-        });
+            redraw('channel rules', renderProfiles);
+            setStatus(profileStatus, 'Channel rules saved.' + (Object.keys(parsed.rules).some(key => key.startsWith('id:'))
+                ? ' A rule by channel ID only works where YouTube links the channel by its ID, so use the @handle if you can.' : ''));
+        }));
 
         /* ---------------- U1: named settings presets ---------------- */
         const presetsSection = section('Settings presets', 'Save the current simple on/off and numeric settings as a named preset. Lists and histories are never included.', true);
-        const presetName = node('input', { type: 'text', maxlength: '60', placeholder: 'Preset name' });
+        const presetName = node('input', { type: 'text', maxlength: '60', placeholder: 'Preset name', 'aria-label': 'Preset name' });
         const savePreset = node('button', { type: 'button', text: 'Save current settings' });
         const presetList = node('div', { class: 'list ytb-preset-list' });
         const presetStatus = node('div', { class: 'status', 'aria-live': 'polite' });
         presetsSection.content.append(node('div', { class: 'row' }, [presetName, savePreset]), presetList, presetStatus);
         enhancementRoot.append(presetsSection.root);
-        function renderPresets() {
+        const renderPresets = () => isStale('presets', data.settingsPresets) &&
+            YTB.keepPlace(presetList, fillPresets, presetName);
+        function fillPresets() {
             presetList.replaceChildren();
             if (!data.settingsPresets.length) presetList.append(node('div', { class: 'empty', text: 'No saved presets.' }));
             for (const preset of data.settingsPresets) {
-                const apply = node('button', { type: 'button', text: 'Apply' });
-                const remove = node('button', { type: 'button', class: 'danger', text: 'Delete' });
-                apply.addEventListener('click', () => updateData('Applied settings preset ' + preset.name, ['settings'], current => {
-                    current.settings = Object.assign({}, current.settings, preset.settings);
+                const apply = node('button', { type: 'button', text: 'Apply', 'aria-label': 'Apply preset ' + preset.name });
+                const remove = node('button', { type: 'button', class: 'danger', text: 'Delete', 'aria-label': 'Delete preset ' + preset.name });
+                apply.addEventListener('click', saving(async () => {
+                    await updateData('Applied settings preset ' + preset.name, ['settings'], current => {
+                        // Sync and the look of these pages are not what a
+                        // preset is for: applying one must not start a sync.
+                        const { syncBlockLists, settingsTheme, settingsMode, ...rest } = preset.settings;
+                        Object.assign(current.settings, rest);
+                    });
+                    setStatus(presetStatus, 'Applied ' + preset.name + '.');
                 }));
-                remove.addEventListener('click', () => updateData('Deleted settings preset ' + preset.name, ['settingsPresets'], current => {
-                    current.settingsPresets = current.settingsPresets.filter(item => item.id !== preset.id);
+                remove.addEventListener('click', saving(async () => {
+                    await updateData('Deleted settings preset ' + preset.name, ['settingsPresets'], current => {
+                        current.settingsPresets = current.settingsPresets.filter(item => item.id !== preset.id);
+                    });
+                    setStatus(presetStatus, 'Deleted ' + preset.name + '.');
                 }));
-                presetList.append(node('div', { class: 'list-item' }, [
+                presetList.append(node('div', { class: 'list-item', 'data-key': preset.id }, [
                     node('span', { class: 'grow', text: preset.name }), apply, remove
                 ]));
             }
         }
-        savePreset.addEventListener('click', async () => {
+        savePreset.addEventListener('click', saving(async () => {
             const name = cleanText(presetName.value, 60);
             if (!name) { setStatus(presetStatus, 'Enter a preset name.', true); return; }
+            if (data.settingsPresets.length >= F.MAX_PRESETS) {
+                setStatus(presetStatus, 'Up to ' + F.MAX_PRESETS + ' presets. Delete one first.', true);
+                return;
+            }
             await updateData('Saved settings preset ' + name, ['settingsPresets'], current => {
                 current.settingsPresets.push({
                     id: slug(name, 'preset') + '-' + Date.now().toString(36), name,
@@ -739,7 +837,7 @@
             });
             presetName.value = '';
             setStatus(presetStatus, 'Preset saved.');
-        });
+        }));
 
         /* ---------------- U2/U3: privacy and accessibility ---------------- */
         const privacySection = section('Privacy and network access', 'Filtering, preferences, lists, profiles and diagnostics stay in extension storage. The integrations below make requests only while enabled.');
@@ -748,8 +846,10 @@
         privacySection.content.append(privacyList, privacyNote);
         enhancementRoot.append(privacySection.root);
         function renderPrivacy() {
+            const summary = integrationSummary(data.settings);
+            if (!isStale('privacy', summary)) return;
             privacyList.replaceChildren();
-            for (const item of integrationSummary(data.settings)) {
+            for (const item of summary) {
                 privacyList.append(node('div', { class: 'ytb-privacy-row' }, [
                     node('span', { class: 'ytb-state ' + (item.active ? 'active' : ''), text: item.active ? 'Active' : 'Off' }),
                     node('div', { class: 'grow' }, [node('b', { text: item.name }), node('small', { text: item.detail })])
@@ -800,10 +900,10 @@
             backup.backupVersion = manifestVersion() || 'unversioned';
             YTB.downloadJson(backup, filename);
         }
-        exportBackup.addEventListener('click', async () => {
+        exportBackup.addEventListener('click', saving(async () => {
             await downloadConfiguration('youtube-twitch-enhancer-backup-' + new Date().toISOString().slice(0, 10) + '.json');
-            setStatus(dataStatus, 'Backup downloaded. Watched-history shards remain a separate export in YouTube settings.');
-        });
+            setStatus(dataStatus, 'Backup downloaded. The watched history has its own export in the YouTube settings.');
+        }));
         chooseImport.addEventListener('click', () => importFile.click());
         importFile.addEventListener('change', () => {
             const file = importFile.files && importFile.files[0];
@@ -872,7 +972,7 @@
             applyImport.textContent = importMode.value === 'replace'
                 ? 'Replace selected categories' : 'Merge selected categories';
         });
-        applyImport.addEventListener('click', async () => {
+        applyImport.addEventListener('click', saving(async () => {
             if (!pendingImport) return;
             const categories = Object.entries(importCategories).filter(([, input]) => input.checked).map(([id]) => id);
             if (!categories.length) { setStatus(dataStatus, 'Select at least one category.', true); return; }
@@ -895,30 +995,32 @@
             importModeLabel.classList.add('hidden'); applyImport.classList.add('hidden');
             setStatus(dataStatus, mode === 'replace'
                 ? 'Selected categories replaced. Other local categories were kept.'
-                : 'Selected categories merged. Existing local entries won on conflicts.');
-        });
-        syncToggle.addEventListener('change', () => updateData((syncToggle.checked ? 'Enabled' : 'Disabled') + ' browser sync', ['settings'], current => {
-            current.settings.syncBlockLists = syncToggle.checked;
+                : 'Merged. Your own lists, profiles and rules were kept; settings, shortcuts and player options were taken from the file.');
         }));
-        resetSettings.addEventListener('click', async () => {
+        syncToggle.addEventListener('change', saving(() => updateData((syncToggle.checked ? 'Enabled' : 'Disabled') + ' browser sync', ['settings'], current => {
+            current.settings.syncBlockLists = syncToggle.checked;
+        })));
+        const undoHint = () => F.canTakeBack((data.recentActions || [])[0])
+            ? ' You can undo this below for seven days.'
+            : ' It is too big to undo below: import the backup that was just downloaded to get it back.';
+        resetSettings.addEventListener('click', saving(async () => {
             if (!win.confirm('Reset every setting to its default? Lists, profiles and collections will be kept.')) return;
             await downloadConfiguration('youtube-twitch-enhancer-pre-reset-' + new Date().toISOString().slice(0, 10) + '.json');
             await updateData('Reset settings to defaults', ['settings'], current => {
                 current.settings = clone(YTB.DEFAULT_SETTINGS);
             });
-            setStatus(dataStatus, 'Settings reset. You can undo this below for seven days.');
-        });
-        resetConfiguration.addEventListener('click', async () => {
-            if (!win.confirm('Reset all enhancer configuration, lists, profiles and collections on this device? Watched-history shards are not changed.')) return;
+            setStatus(dataStatus, 'Settings reset.' + undoHint());
+        }));
+        resetConfiguration.addEventListener('click', saving(async () => {
+            if (!win.confirm('Reset all enhancer configuration, lists, profiles and collections on this device? The watched history is not changed.')) return;
             await downloadConfiguration('youtube-twitch-enhancer-pre-reset-' + new Date().toISOString().slice(0, 10) + '.json');
             const keys = ['settings', ...FEATURE_KEYS, ...YOUTUBE_LIST_KEYS, ...TWITCH_LIST_KEYS];
             await updateData('Reset all configuration', keys, current => {
-                const fresh = YTB.normalize({});
-                for (const key of Object.keys(current)) delete current[key];
+                const { recentActions, ...fresh } = YTB.normalize({});
                 Object.assign(current, fresh);
             });
-            setStatus(dataStatus, 'Configuration reset. Large datasets may exceed the local undo snapshot limit.');
-        });
+            setStatus(dataStatus, 'Configuration reset.' + undoHint());
+        }));
 
         /* ---------------- U5: redacted diagnostics and undo ---------------- */
         const diagnosticsSection = section('Diagnostics and recent actions', 'Diagnostics omit URLs, channel names, video IDs and message content. Recent enhancement actions can be undone locally for seven days.', true);
@@ -934,27 +1036,33 @@
             return diagnosticsFrom(data, { site, version });
         }
         function renderDiagnostics() {
-            diagnosticsPre.textContent = JSON.stringify(diagnostics(), null, 2);
+            const text = JSON.stringify(diagnostics(), null, 2);
+            if (isStale('diagnostics', text)) diagnosticsPre.textContent = text;
+            const actions = F.normalizeRecentActions(data.recentActions).slice(0, 12);
+            if (isStale('recent', actions.map(action => [action.id, action.label, F.canTakeBack(action)]))) {
+                YTB.keepPlace(recentList, () => fillRecent(actions), copyDiagnostics);
+            }
+        }
+        function fillRecent(actions) {
             recentList.replaceChildren();
-            const actions = F.normalizeRecentActions(data.recentActions);
             if (!actions.length) recentList.append(node('div', { class: 'empty', text: 'No recent enhancement actions.' }));
-            for (const action of actions.slice(0, 12)) {
-                const undo = node('button', { type: 'button', text: 'Undo' });
-                const expired = action.expiresAt < Date.now();
-                undo.disabled = expired || !action.before || !Object.keys(action.before).length;
-                undo.title = expired ? 'Undo window expired' : '';
-                undo.addEventListener('click', async () => {
+            for (const action of actions) {
+                const undo = node('button', { type: 'button', text: 'Undo', 'aria-label': 'Undo: ' + action.label });
+                undo.disabled = !F.canTakeBack(action);
+                undo.title = !undo.disabled ? 'Takes back only what this action changed'
+                    : action.expiresAt < Date.now() ? 'Undo window expired' : 'Too big to keep for an undo';
+                undo.addEventListener('click', saving(async () => {
                     const latest = await YTB.load();
                     const selected = (latest.recentActions || []).find(item => item.id === action.id);
-                    if (!selected || !selected.before || selected.expiresAt < Date.now()) {
+                    if (!F.canTakeBack(selected)) {
                         setStatus(diagnosticsStatus, 'That action can no longer be undone.', true); return;
                     }
-                    const restored = applyUndoSnapshot(latest, selected.before);
-                    restored.recentActions = (latest.recentActions || []).filter(item => item.id !== action.id);
+                    const restored = applyUndoSnapshot(latest, selected.before, selected.after);
+                    restored.recentActions = latest.recentActions.filter(item => item.id !== action.id);
                     data = await YTB.save(restored); renderAll();
                     setStatus(diagnosticsStatus, 'Undid: ' + action.label);
-                });
-                recentList.append(node('div', { class: 'list-item' }, [
+                }));
+                recentList.append(node('div', { class: 'list-item', 'data-key': action.id }, [
                     node('div', { class: 'grow' }, [
                         node('div', { class: 'label', text: action.label }),
                         node('div', { class: 'meta', text: new Date(action.at).toLocaleString() })
@@ -971,6 +1079,7 @@
 
         async function renderSyncState() {
             if (!data.settings.syncBlockLists) { syncState.textContent = ''; return; }
+            if (await YTB.isAndroid()) { syncState.textContent = YTB.NO_SYNC_ON_ANDROID; return; }
             try {
                 const stored = await browserApi.storage.local.get('ytbSyncStatus');
                 const state = stored.ytbSyncStatus;
@@ -996,16 +1105,28 @@
             if (isAdvancedTitle(item.dataset.ytbTitle || '')) item.classList.add('ytb-advanced');
         });
         enhanceSections();
+        showTarget();
         YTB.onChanged(next => {
             data = next;
-            if (globalSaveStatus) globalSaveStatus.textContent = 'Saved';
+            if (globalSaveStatus) setStatus(globalSaveStatus, 'Saved');
             renderAll();
         });
+
+        // The browser went to the address's #target before the sections above
+        // it existed, and can't open a collapsed one.
+        function showTarget() {
+            const id = win.location.hash.slice(1), target = id && doc.getElementById(id);
+            if (!target) return;
+            const collapse = target.closest('.ytb-collapsed') && target.closest('.ytb-collapsed').querySelector('.ytb-collapse');
+            if (collapse) collapse.click();
+            target.scrollIntoView({ block: 'center' });
+            if (target.matches('button, a, input')) target.focus({ preventScroll: true });
+        }
     }
 
     return Object.freeze({
         cleanText, slug, matchesSearch, selectedKeys, buildSelectivePayload,
-        snapshot, applyUndoSnapshot, parseChannelRules, profileRulesText,
+        snapshot, applyUndoSnapshot, ruleKey, parseChannelRules, profileRulesText,
         integrationSummary, diagnosticsFrom, schedule
     });
 });

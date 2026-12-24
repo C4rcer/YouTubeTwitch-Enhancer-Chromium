@@ -15,11 +15,15 @@
     const INPUT_TYPES = ['keyboard', 'mouse', 'wheel'];
     const MAX_PROFILES = 32;
     const MAX_CHANNEL_RULES = 500;
+    const MAX_PRESETS = 12;
     const MAX_COLLECTIONS = 40;
     const MAX_COLLECTION_CHANNELS = 500;
     const MAX_SIDEBAR_GROUPS = 30;
     const MAX_SIDEBAR_CHANNELS = 250;
     const MAX_RECENT_ACTIONS = 50;
+    // What the undo history may take up, in characters: one entry, and all.
+    const MAX_ACTION_CHARS = 300000;
+    const MAX_HISTORY_CHARS = 600000;
     const MAX_HIDDEN_VIDEO_METADATA = 2000;
 
     // The two bulky, rarely read records live outside the shared `data` key,
@@ -192,6 +196,8 @@
         const chord = normalizeKeyChord(value);
         if (!chord) return false;
         if (chord === 'F5' || chord === 'F11') return true;
+        // Moving the keyboard focus belongs to the page.
+        if (chord === 'Tab' || chord === 'Shift+Tab') return true;
         if (chord === 'Alt+ArrowLeft' || chord === 'Alt+ArrowRight') return true;
         const match = chord.match(/^(Ctrl|Meta)(?:\+Shift)?\+(Key[A-Z]|Digit[0-9])$/);
         if (!match) return false;
@@ -323,6 +329,141 @@
             youtube: normalizeRuleMap(source.youtube, ids),
             twitch: normalizeRuleMap(source.twitch, ids)
         };
+    }
+
+    // The handle in a channel address or in "@handle". Handles have letters of
+    // every script, percent-encoded in links.
+    function handleFrom(text) {
+        const match = String(text || '').match(/(?:^|[/\s])@([\p{L}\p{M}\p{N}_.\-\u00b7%]+)/u);
+        if (!match) return '';
+        let handle = match[1];
+        try { handle = decodeURIComponent(handle); } catch (error) { /* keep it as written */ }
+        return handle.normalize('NFC');
+    }
+
+    /* ---- what YouTube's own data says ---- */
+
+    const NO_FACTS = Object.freeze({ channels: Object.freeze([]), membersOnly: false });
+
+    function channelIn(target, name, handleText) {
+        const channelId = cleanText(target && target.browseId, 80);
+        if (!/^UC[\w-]+$/.test(channelId)) return null;
+        return {
+            channelId,
+            handle: handleFrom(target.canonicalBaseUrl) || handleFrom(cleanText(handleText, 300)
+                .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')),
+            name: cleanText(name, 200)
+        };
+    }
+
+    // One channel, or for a collaboration everyone in it, the uploader first.
+    function channelsBehind(command, name) {
+        const panel = (command?.showDialogCommand || command?.showSheetCommand)
+            ?.panelLoadingStrategy?.inlineContent;
+        const people = (panel?.dialogViewModel?.customContent || panel?.sheetViewModel?.content)
+            ?.listViewModel?.listItems;
+        if (!people) {
+            const channel = channelIn(command?.browseEndpoint, name);
+            return channel ? [channel] : [];
+        }
+        return [...people].map(item => {
+            const person = item.listItemViewModel;
+            return channelIn(person?.rendererContext?.commandContext?.onTap?.innertubeCommand?.browseEndpoint,
+                person?.title?.content, person?.subtitle?.content);
+        }).filter(Boolean);
+    }
+
+    function factsIn(data) {
+        const tile = data.content || data;
+        const lockup = (tile.lockupViewModel || tile).metadata?.lockupMetadataViewModel;
+        if (lockup) {
+            const rows = [...(lockup.metadata?.contentMetadataViewModel?.metadataRows || [])];
+            const avatar = lockup.image?.avatarStackViewModel || lockup.image?.decoratedAvatarViewModel;
+            return {
+                channels: channelsBehind(avatar?.rendererContext?.commandContext?.onTap?.innertubeCommand,
+                    rows[0]?.metadataParts?.[0]?.text?.content),
+                membersOnly: rows.some(row => [...(row.badges || [])].some(badge =>
+                    badge.badgeViewModel?.badgeStyle === 'BADGE_MEMBERS_ONLY'))
+            };
+        }
+        // Search results on a computer, and every tile on the mobile site.
+        const video = tile.videoRenderer || tile.videoWithContextRenderer || tile.compactVideoRenderer || tile;
+        const byline = (video.longBylineText || video.shortBylineText || video.ownerText)?.runs?.[0];
+        return {
+            channels: channelsBehind(byline?.navigationEndpoint, byline?.text),
+            membersOnly: [...(video.badges || [])].some(badge =>
+                badge.metadataBadgeRenderer?.style === 'BADGE_STYLE_TYPE_MEMBERS_ONLY')
+        };
+    }
+
+    // Chromium hides the page's objects from content scripts. page-quality.js
+    // reads them in the page's own world, and answers before dispatchEvent()
+    // returns.
+    function askPage(target, what) {
+        let answer = '';
+        const take = event => { answer = event.detail; };
+        document.addEventListener('ytb-' + what + '-data', take);
+        target.dispatchEvent(new CustomEvent('ytb-' + what + '-query', { bubbles: true }));
+        document.removeEventListener('ytb-' + what + '-data', take);
+        return answer ? JSON.parse(answer) : null;
+    }
+
+    // A tile names one channel at most, and a collaboration's says "A and 4
+    // more". The data it was made from has everyone's ID, and a name for each
+    // kind of badge that is the same in every language. Cells of a grid and
+    // suggestions keep it in rawProps.data(), search results and the mobile
+    // site in `data` (verified live 2026-12-23).
+    function tileFacts(element) {
+        try {
+            for (const holder of [element, element.querySelector('yt-lockup-view-model')]) {
+                const page = holder && (holder.wrappedJSObject || holder);
+                const props = page && page.rawProps;
+                const data = props && typeof props.data === 'function' ? props.data() : page && page.data;
+                const facts = data ? factsIn(data) : NO_FACTS;
+                if (facts.channels.length || facts.membersOnly) return facts;
+            }
+            const answer = element.wrappedJSObject ? null : askPage(element, 'tile');
+            return answer ? factsIn(answer) : NO_FACTS;
+        } catch (error) { return NO_FACTS; }    // YouTube changed it: what the page shows has to do
+    }
+
+    // YouTube shows a stream's watch page at two more addresses and leaves them
+    // as they are (verified live 2026-12-24): /live/<id>, which its Share button
+    // gives, and the channel's own /@name/live.
+    const SHARED_STREAM = /^\/live\/([\w-]{11})\/?$/;
+    const CHANNEL_STREAM = /^\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)\/live\/?$/;
+
+    function watchPageVideo(place) {
+        if (place.pathname === '/watch') return new URLSearchParams(place.search).get('v');
+        const stream = SHARED_STREAM.exec(place.pathname);
+        if (stream) return stream[1];
+        if (!CHANNEL_STREAM.test(place.pathname)) return null;
+        // Only the page knows this one's video. Off the air it is a channel page.
+        const page = document.querySelector('ytd-watch-flexy[video-id]:not([hidden])');
+        return page && page.getAttribute('video-id');
+    }
+
+    function isWatchPage(place) {
+        return place.pathname === '/watch' || !!watchPageVideo(place);
+    }
+
+    // Whose video the player is on, or null while it is not on this one yet.
+    // It knows half a second before the page shows the owner, and in cases
+    // where the page has no link to go by: collaborations, and every video
+    // after the first on the mobile site (verified live 2026-12-23).
+    function playerOwner(videoId) {
+        try {
+            const player = document.getElementById('movie_player');
+            const page = player && (player.wrappedJSObject || player);
+            const response = page && typeof page.getPlayerResponse === 'function' ? page.getPlayerResponse()
+                : player && !player.wrappedJSObject ? askPage(player, 'owner') : null;
+            const details = response && response.videoDetails;
+            if (!videoId || !details || details.videoId !== videoId) return null;
+            return channelIn({
+                browseId: details.channelId,
+                canonicalBaseUrl: response.microformat?.playerMicroformatRenderer?.ownerProfileUrl
+            }, details.author);
+        } catch (error) { return null; }
     }
 
     function normalizeYouTubeChannel(channel) {
@@ -482,7 +623,7 @@
     function normalizeSettingsPresets(value) {
         const output = [];
         const seen = new Set();
-        for (let i = 0; i < (Array.isArray(value) ? value.length : 0) && output.length < 12; i++) {
+        for (let i = 0; i < (Array.isArray(value) ? value.length : 0) && output.length < MAX_PRESETS; i++) {
             const raw = value[i];
             if (!raw || typeof raw !== 'object') continue;
             const id = cleanId(raw.id, 'preset-' + (i + 1));
@@ -498,15 +639,119 @@
         return output;
     }
 
-    function compactJsonValue(value, maxLength) {
-        if (typeof value === 'undefined') return null;
-        try {
-            const serialized = JSON.stringify(value);
-            if (serialized.length > maxLength) return null;
-            return JSON.parse(serialized);
-        } catch (error) {
-            return null;
+    /* ---- undo entries ----
+     * An entry keeps only what its action changed: the channel that was
+     * removed, the settings that got another value. So the undo of a big
+     * clean-up still fits, and taking back an older action leaves alone
+     * whatever was done since. */
+    const isRecord = value => !!value && typeof value === 'object' && !Array.isArray(value);
+    const isSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const owns = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+    const allKeys = (a, b) => new Set([...Object.keys(a), ...Object.keys(b)]);
+
+    // The field that tells a list entry from the others, whatever else changed.
+    const IDENTITY_FIELDS = ['id', 'key', 'login', 'slug', 'channelId', 'handle', 'name'];
+    const identityField = entry => isRecord(entry) ? IDENTITY_FIELDS.find(field => entry[field]) : '';
+    function identity(entry) {
+        const field = identityField(entry);
+        return field ? field + ':' + String(entry[field]).toLowerCase() : JSON.stringify(entry);
+    }
+    const byIdentity = list => new Map(list.map(entry => [identity(entry), entry]));
+
+    // `entries` under the keys they have in `current`: the page fills in the ID,
+    // the handle or the name of a blocked channel when it meets it.
+    function keyedAsIn(current, entries) {
+        const having = new Map();       // a field and its value -> the entries of `current` with it
+        const keyOf = (entry, field) => field + ':' + String(entry[field]).toLowerCase();
+        for (const entry of current.filter(isRecord)) {
+            for (const field of IDENTITY_FIELDS) {
+                if (!entry[field]) continue;
+                const key = keyOf(entry, field);
+                if (!having.has(key)) having.set(key, []);
+                having.get(key).push(entry);
+            }
         }
+        // The strongest field that both have decides. Several channels can have
+        // one name: then it is the one that was added at the same moment, or none.
+        const sameIn = entry => {
+            const fields = isRecord(entry) ? IDENTITY_FIELDS.filter(field => entry[field]) : [];
+            for (const field of fields) {
+                const found = (having.get(keyOf(entry, field)) || [])
+                    .filter(other => fields.find(name => other[name]) === field);
+                const same = found.find(other => identity(other) === identity(entry)) ||
+                    found.find(other => other.addedAt === entry.addedAt) || (field !== 'name' && found[0]);
+                if (same) return same;
+            }
+            return entry;
+        };
+        return new Map(entries.map(entry => [identity(sameIn(entry)), entry]));
+    }
+
+    // [before, after] without what is equal in both.
+    function differences(before, after) {
+        if (isRecord(before) && isRecord(after)) {
+            const out = [{}, {}];
+            for (const key of allKeys(before, after)) {
+                if (isSame(before[key], after[key])) continue;
+                const parts = differences(before[key], after[key]);
+                if (parts.every(part => isRecord(part) && !Object.keys(part).length)) continue;
+                parts.forEach((part, i) => { if (part !== undefined) out[i][key] = part; });
+            }
+            return out;
+        }
+        if (!Array.isArray(before) || !Array.isArray(after)) return [before, after];
+        // Short lists stay whole, which also keeps the place of each entry.
+        if (JSON.stringify([before, after]).length <= 4000) return [before, after];
+        const were = byIdentity(before), are = byIdentity(after);
+        const out = [[], []];
+        for (const [key, entry] of were) {
+            if (!are.has(key)) out[0].push(entry);
+            else if (!isSame(entry, are.get(key))) {
+                const field = identityField(entry);
+                differences(entry, are.get(key)).forEach((part, i) => {
+                    out[i].push(field ? Object.assign({ [field]: entry[field] }, part) : part);
+                });
+            }
+        }
+        for (const [key, entry] of are) if (!were.has(key)) out[1].push(entry);
+        return out[0].length || out[1].length ? out : [before, after];     // only the order changed
+    }
+
+    // `current` with the step from `before` to `after` taken back.
+    function takenBack(current, before, after) {
+        if (isSame(current, after)) return before;
+        if (isRecord(current) && isRecord(before) && isRecord(after)) {
+            const out = Object.assign({}, current);
+            for (const key of allKeys(before, after)) {
+                if (isSame(before[key], after[key])) continue;
+                if (!owns(before, key)) {
+                    if (isSame(current[key], after[key])) delete out[key];
+                } else if (!owns(after, key)) {
+                    if (!owns(current, key)) out[key] = before[key];
+                } else out[key] = takenBack(current[key], before[key], after[key]);
+            }
+            return out;
+        }
+        if (!Array.isArray(current) || !Array.isArray(before) || !Array.isArray(after)) return before;
+        const were = keyedAsIn(current, before), are = keyedAsIn(current, after), here = byIdentity(current);
+        // Removed entries go back behind the entry they followed.
+        const back = new Map();
+        let previous = '';
+        for (const [key, entry] of were) {
+            if (are.has(key) || here.has(key)) previous = key;
+            else back.set(previous, [...(back.get(previous) || []), entry]);
+        }
+        const out = back.get('') || [];
+        back.delete('');
+        for (const [key, entry] of here) {
+            if (!are.has(key) || were.has(key)) {
+                out.push(are.has(key) ? takenBack(entry, were.get(key), are.get(key)) : entry);
+            }
+            out.push(...(back.get(key) || []));
+            back.delete(key);
+        }
+        for (const entries of back.values()) out.push(...entries);
+        return out;
     }
 
     function normalizeRecentActions(value) {
@@ -523,16 +768,41 @@
                 label,
                 at,
                 expiresAt: Number.isFinite(Number(raw.expiresAt)) ? Number(raw.expiresAt) : at + 86400000,
-                before: compactJsonValue(raw.before, 12000),
-                after: compactJsonValue(raw.after, 12000)
+                before: raw.before,
+                after: raw.after
             });
         }
-        return output.sort((a, b) => b.at - a.at).slice(0, MAX_RECENT_ACTIONS);
+        // The newest entries keep their snapshots for as long as there is
+        // room, and none is kept that can't be used any more.
+        let room = MAX_HISTORY_CHARS;
+        return output.sort((a, b) => b.at - a.at).slice(0, MAX_RECENT_ACTIONS).map(action => {
+            const [before, after] = snapshots(action, Math.min(room, MAX_ACTION_CHARS));
+            room -= JSON.stringify([before, after]).length;
+            return Object.assign(action, { before, after });
+        });
+    }
+
+    function snapshots(action, limit) {
+        try {
+            if (action.expiresAt < Date.now()) return [null, null];
+            const text = JSON.stringify([action.before, action.after]);
+            return text.length > limit ? [null, null] : JSON.parse(text);
+        } catch (error) {
+            return [null, null];
+        }
     }
 
     function addRecentAction(value, action) {
-        return normalizeRecentActions([Object.assign({ at: Date.now() }, action), ...(value || [])]);
+        const [before, after] = differences(action.before, action.after);
+        // An import that brings nothing new, for example.
+        if ([before, after].every(part => isRecord(part) && !Object.keys(part).length)) return normalizeRecentActions(value);
+        return normalizeRecentActions([
+            Object.assign({ at: Date.now() }, action, { before, after }), ...(value || [])
+        ]);
     }
+
+    const canTakeBack = action => !!action && action.expiresAt >= Date.now() && !!action.before &&
+        !!(Object.keys(action.before).length || Object.keys(action.after || {}).length);
 
     function normalizeHiddenVideoMetadata(value) {
         const output = {};
@@ -588,15 +858,19 @@
         };
     }
 
-    function selectPlaybackProfile(data, site, channelKey) {
+    // channelKeys: one key, or all those the channel is known by.
+    function selectPlaybackProfile(data, site, channelKeys) {
         if (!SITES.includes(site)) return null;
         const normalized = normalizeFeatureData(data);
-        const key = cleanText(channelKey, 120).toLowerCase();
-        const candidates = [key];
-        if (site === 'youtube' && key.startsWith('handle:')) {
-            candidates.push('@' + key.slice(7), key.slice(7));
-        } else if (site === 'youtube' && key.startsWith('id:')) {
-            candidates.push(key.slice(3));
+        const candidates = [];
+        for (const known of [].concat(channelKeys)) {
+            const key = cleanText(known, 120).toLowerCase();
+            candidates.push(key);
+            if (site === 'youtube' && key.startsWith('handle:')) {
+                candidates.push('@' + key.slice(7), key.slice(7));
+            } else if (site === 'youtube' && key.startsWith('id:')) {
+                candidates.push(key.slice(3));
+            }
         }
         const matchedKey = candidates.find(candidate =>
             candidate && normalized.channelPlaybackProfiles[site][candidate]);
@@ -648,7 +922,7 @@
                 collectionChannels: normalized.ytCollections.reduce((n, c) => n + c.channels.length, 0),
                 twitchFavorites: normalized.twitchSidebar.favorites.length,
                 twitchGroups: normalized.twitchSidebar.groups.length,
-                bindings: SITES.reduce((total, site) => total + INPUT_TYPES.reduce(
+                bindings: !source.inputBindings ? 0 : SITES.reduce((total, site) => total + INPUT_TYPES.reduce(
                     (n, type) => n + Object.keys(normalized.inputBindings[site][type]).length, 0), 0)
             }
         };
@@ -660,8 +934,15 @@
         ACTION_CATALOGUE,
         DEFAULT_INPUT_BINDINGS,
         DEFAULT_PLAYBACK_PROFILE,
+        MAX_PROFILES,
+        MAX_PRESETS,
         HIDDEN_VIDEO_META_KEY,
         RECENT_ACTIONS_KEY,
+        handleFrom,
+        tileFacts,
+        playerOwner,
+        isWatchPage,
+        watchPageVideo,
         defaultInputBindings,
         defaultProfile,
         normalizeKeyChord,
@@ -685,6 +966,8 @@
         normalizeFeatureData,
         selectPlaybackProfile,
         addRecentAction,
+        canTakeBack,
+        takenBack,
         redactDiagnostics,
         importPreview
     });

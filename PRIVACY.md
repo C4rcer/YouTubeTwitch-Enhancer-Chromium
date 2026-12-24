@@ -1,6 +1,6 @@
 # Privacy Policy: YouTube/Twitch Enhancer
 
-**Last updated: 16 July 2026**
+**Last updated: 24 December 2026**
 
 YouTube/Twitch Enhancer contains no analytics, advertising, or tracking and has
 no developer-operated backend. The extension does not send page data, viewing
@@ -28,6 +28,9 @@ The extension stores the following in `chrome.storage.local`:
 - feature state including cross-tab watched-history Undo records, browser-sync
   status, a Twitch clip-intent timestamp, and the most recently created Twitch
   clip URL and timestamp;
+- while browser sync is on, a copy of the block lists as this browser and the
+  synced copy last had them in common, so that changes made on two computers
+  can be joined. It is deleted when sync is switched off;
 - user-created configuration for the shared playback layer: keyboard/mouse/wheel
   input bindings, named playback profiles and their channel assignments, local
   YouTube subscription collections (channel identifiers the user grouped),
@@ -47,7 +50,8 @@ The extension stores the following in `chrome.storage.local`:
 The recent Twitch clip record is used by the Share clip tool for 30 minutes,
 but the stored record may remain afterward until extension data is cleared or
 the extension is uninstalled. The extension also reads a legacy YouTube
-page-local-storage hidden-video list for migration. On Twitch, it writes small
+page-local-storage hidden-video list for migration, once, and leaves a small
+marker there that it did. On Twitch, it writes small
 page-local-storage flags for the source-quality and optional anonymous-chat
 settings. These records remain in the browser and are not sent to the
 developer.
@@ -66,17 +70,27 @@ chat messages to apply the user's filters and tools. This processing occurs in
 the browser. Comments and chat messages are not saved as a browsing log or
 sent to the developer.
 
+## Incognito windows
+
+The extension runs in incognito windows only if the user allows it in the
+browser's extension settings. It then filters as everywhere else, but records
+nothing by itself: no watched videos, no channel totals, no playback speed for a
+channel, and no recent Twitch clip. What the user blocks, hides, or changes
+there by hand is saved with the rest.
+
 ## Optional browser sync
 
 If the user enables **Sync block lists via browser sync**, the extension
-mirrors its YouTube/Twitch blocked channel and category lists, manually hidden
+shares its YouTube/Twitch blocked channel and category lists, manually hidden
 video IDs, keyword/comment/chat filter lists, and a quota-capped copy of the
 user's local YouTube subscription collections and Twitch sidebar
 favourites/groups through the browser vendor's `chrome.storage.sync` service.
 Settings, per-channel playback speeds, playback profiles, input bindings,
 settings presets, diagnostics, recent actions, hidden-video metadata,
 SponsorBlock data, recent-clip state, and the watched-history database are not
-synced. Disabling the option stops future mirroring; an existing browser-sync
+synced. The shared copy also holds a random number for each computer that takes
+part, used only to tell their changes apart. Disabling the option stops future
+sharing; an existing browser-sync
 copy may remain under the browser vendor's retention and deletion rules. The
 developer has no access to the browser account or synced data.
 
@@ -88,9 +102,10 @@ communicate directly with the named website or community service:
 - **Third-party Twitch emotes (off by default):** when enabled, the extension
   sends the current Twitch channel's numeric ID to the BetterTTV,
   FrankerFaceZ, and 7TV APIs and loads emote images from their CDNs.
-- **SponsorBlock and DeArrow (off by default):** segment and branding lookups
-  send a four-character SHA-256 prefix derived from the YouTube video ID to
-  `sponsor.ajay.app`; the extension filters the returned group locally.
+- **SponsorBlock and DeArrow (off by default):** lookups send only the start of
+  a SHA-256 hash of the YouTube video ID to `sponsor.ajay.app` (five characters
+  for segments, four for community titles); the extension filters the returned
+  group locally.
   DeArrow thumbnail rendering, when separately enabled, requests an image from
   `dearrow-thumb.ajay.app` using the exact video ID and selected timestamp.
 - **Return YouTube Dislike (off by default):** lookups send the exact YouTube

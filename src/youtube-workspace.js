@@ -41,6 +41,7 @@
 
     const TRANSCRIPT_SEGMENT_SELECTORS = [
         'ytd-transcript-segment-renderer',
+        'transcript-segment-view-model',
         'yt-transcript-segment-view-model',
         '.ytwTranscriptSegmentViewModelHost',
         '[data-start-offset-ms][class*="ranscript"]'
@@ -240,6 +241,19 @@
         return null;
     }
 
+    // YouTube's clock texts never hold fractions; some languages write 10.35 or 1.02.33 for 10:35 and 1:02:33.
+    function clockText(value) {
+        return /^\d+(?:\.\d{2})+$/.test(value) ? value.replace(/\./g, ':') : value;
+    }
+
+    // Styled captions carry zero-width characters, and their words twice: once for
+    // the outline, once for the filling (seen live 2026-12-23).
+    function plainWords(text) {
+        const words = cleanText(text.replace(/[\u200b\ufeff]/g, ''));
+        const half = words.slice(0, (words.length - 1) / 2);
+        return text.includes('\u200b') && half && words === half + ' ' + half ? half : words;
+    }
+
     function parseTranscriptDom(rootNode) {
         const raw = [];
         for (const node of queryAll(rootNode, TRANSCRIPT_SEGMENT_SELECTORS)) {
@@ -255,16 +269,18 @@
                 '.segment-timestamp', '[class*="Timestamp"]', '[class*="timestamp"]',
                 '[aria-label*="minute"]', '[aria-label*="second"]'
             ]);
-            if (!Number.isFinite(start)) start = parseTimestamp(timestamp);
+            if (!Number.isFinite(start)) start = parseTimestamp(clockText(timestamp));
             let text = firstText(node, [
                 '.segment-text', 'yt-formatted-string.segment-text',
-                '[class*="SegmentText"]', '[class*="segment-text"]'
+                '[class*="SegmentText"]', '[class*="segment-text"]',
+                // Newer markup: the timestamp and its spoken label are plain divs, the words are this span.
+                'span[role="text"]'
             ]);
             if (!text) {
                 text = cleanText(node.textContent, 2000);
                 if (timestamp && text.startsWith(timestamp)) text = cleanText(text.slice(timestamp.length), 2000);
             }
-            raw.push({ start, text, node });
+            raw.push({ start, text: plainWords(text), node });
         }
         return normalizeTranscriptCues(raw);
     }
@@ -302,6 +318,25 @@
         }
         return null;
     }
+    // The words after a timestamp link, up to the end of its line. Each link sits alone in its own span.
+    function lineAfter(anchor, rootNode) {
+        let text = '';
+        for (let node = anchor; node && node !== rootNode; node = node.parentNode) {
+            for (let next = node.nextSibling; next; next = next.nextSibling) {
+                const part = next.localName === 'br' ? '\n' : next.textContent;
+                text += part;
+                if (/\n/.test(part)) return cleanText(text.split('\n')[0].replace(/^[\s:|.\u2013\u2014-]+/, ''), 300);
+            }
+        }
+        return cleanText(text.replace(/^[\s:|.\u2013\u2014-]+/, ''), 300);
+    }
+
+    // A time in another video is not a chapter of this one.
+    function inOtherVideo(href) {
+        const other = /[?&]v=([\w-]{11})/.exec(href || '');
+        return !!other && typeof location !== 'undefined' && !location.href.includes(other[1]);
+    }
+
     function parseChaptersFromDOM(rootNode) {
         if (!rootNode || !rootNode.querySelectorAll) return [];
         const raw = [];
@@ -313,11 +348,15 @@
         for (const node of renderers) {
             let anchor = null;
             try { anchor = node.querySelector('a[href*="t="], a[href*="start="]'); } catch (e) { anchor = null; }
+            // YouTube redraws this list item by item: for a moment it holds both videos' chapters.
+            if (anchor && inOtherVideo(anchor.getAttribute('href'))) continue;
             const timestamp = firstText(node, ['#time', '#timestamp', '[class*="time"]']);
             const start = parseTimeFromHref(anchor && (anchor.href || anchor.getAttribute('href')));
             const title = firstText(node, ['#title', 'h3', 'h4', 'yt-formatted-string', '[class*="title"]']);
-            raw.push({ start: Number.isFinite(start) ? start : parseTimestamp(timestamp), title, node });
+            raw.push({ start: Number.isFinite(start) ? start : parseTimestamp(clockText(timestamp)), title, node });
         }
+        const listed = normalizeChapters(raw);
+        if (listed.length) return listed;
 
         // Chapters expanded in the rendered description are ordinary timestamp
         // links. Restrict the fallback to watch-page description containers.
@@ -326,13 +365,11 @@
             let anchors = [];
             try { anchors = description.querySelectorAll('a[href*="t="], a[href*="start="]'); } catch (e) { anchors = []; }
             for (const anchor of anchors) {
-                const start = parseTimeFromHref(anchor.href || anchor.getAttribute('href'));
-                let title = cleanText(anchor.textContent, 300);
-                const parentText = cleanText(anchor.parentElement && anchor.parentElement.textContent, 500);
-                if (parentText && title && parentText !== title) {
-                    title = cleanText(parentText.replace(title, ''), 300) || title;
-                }
-                raw.push({ start, title, node: anchor });
+                const href = anchor.getAttribute('href') || '';
+                if (inOtherVideo(href)) continue;
+                // Up to the end of the text: the buttons behind it are not part of the last chapter.
+                const text = anchor.closest('yt-attributed-string, yt-formatted-string') || description;
+                raw.push({ start: parseTimeFromHref(href), title: lineAfter(anchor, text) || cleanText(anchor.textContent, 300), node: anchor });
             }
         }
         return normalizeChapters(raw);
@@ -387,13 +424,23 @@
     function sameChannelIdentity(left, right) {
         const a = normalizeChannelIdentity(left);
         const b = normalizeChannelIdentity(right);
-        if (!a || !b) return false;
+        return !!(a && b && sameNormalizedChannel(a, b));
+    }
+
+    // The rules themselves, for identities that are normalized already. Collections hold hundreds
+    // of channels, so the hot paths must not normalize both sides of every comparison again.
+    const nameKeys = new WeakMap();
+    function nameKey(channel) {
+        if (!nameKeys.has(channel)) nameKeys.set(channel, searchKey(channel.name));
+        return nameKeys.get(channel);
+    }
+    function sameNormalizedChannel(a, b) {
         if (a.channelId && b.channelId) return a.channelId.toLocaleLowerCase() === b.channelId.toLocaleLowerCase();
         if (a.handle && b.handle) return a.handle === b.handle;
         // Do not merge two explicitly different strong identities merely
         // because their current display names happen to match.
         if ((a.channelId && b.channelId) || (a.handle && b.handle)) return false;
-        return !!(a.name && b.name && searchKey(a.name) === searchKey(b.name));
+        return !!(a.name && b.name && nameKey(a) === nameKey(b));
     }
 
     function safeId(value) {
@@ -412,7 +459,8 @@
         const ids = new Set();
         let totalChannels = 0;
         for (const raw of Array.isArray(input) ? input : []) {
-            if (!raw || out.length >= LIMITS.collections || totalChannels >= LIMITS.totalCollectionChannels) break;
+            if (out.length >= LIMITS.collections || totalChannels >= LIMITS.totalCollectionChannels) break;
+            if (!raw) continue;
             const name = cleanText(raw.name, LIMITS.collectionName);
             if (!name) continue;
             let id = safeId(raw.id) || createCollectionId(raw.createdAt);
@@ -424,7 +472,7 @@
                 if (channels.length >= LIMITS.channelsPerCollection ||
                     totalChannels >= LIMITS.totalCollectionChannels) break;
                 const channel = normalizeChannelIdentity(item);
-                if (!channel || channels.some(existing => sameChannelIdentity(existing, channel))) continue;
+                if (!channel || channels.some(existing => sameNormalizedChannel(existing, channel))) continue;
                 channels.push(channel);
                 totalChannels++;
             }
@@ -466,9 +514,17 @@
         return JSON.stringify({ version: 1, collections: normalizeCollections(collections) }, null, 2);
     }
 
+    // An import replaces every collection, so a file without any must fail, not empty the list.
+    function importedCollections(list) {
+        const collections = normalizeCollections(list);
+        if (!collections.length) throw new Error('No collections in this file');
+        return collections;
+    }
+
     function parseCollectionsJSON(text) {
         const parsed = JSON.parse(String(text || ''));
-        return normalizeCollections(Array.isArray(parsed) ? parsed : parsed && parsed.collections);
+        // Our own export, a bare list, or the add-on's full backup.
+        return importedCollections(Array.isArray(parsed) ? parsed : parsed && (parsed.collections || parsed.ytCollections));
     }
 
     function serializeCollectionsCSV(collections) {
@@ -482,7 +538,7 @@
         return rows.map(row => row.map(escapeCsv).join(',')).join('\r\n');
     }
 
-    function parseCsvRows(text) {
+    function parseCsvRows(text, delimiter) {
         const rows = [];
         let row = [];
         let field = '';
@@ -497,7 +553,7 @@
                 } else if (char === '"') quoted = false;
                 else field += char;
             } else if (char === '"') quoted = true;
-            else if (char === ',') {
+            else if (char === (delimiter || ',')) {
                 row.push(field);
                 field = '';
             } else if (char === '\n') {
@@ -515,8 +571,10 @@
     }
 
     function parseCollectionsCSV(text) {
-        const rows = parseCsvRows(text);
-        if (!rows.length) return [];
+        // Excel saves with ; (or a tab) where the comma is the decimal sign.
+        const firstLine = String(text || '').split(/\r?\n/, 1)[0];
+        const rows = parseCsvRows(text, firstLine.includes(',') ? ',' : [';', '\t'].find(mark => firstLine.includes(mark)));
+        if (!rows.length) return importedCollections([]);
         const header = rows.shift().map(cell => cleanText(cell).toLowerCase());
         const indexOf = name => header.indexOf(name);
         const grouped = new Map();
@@ -533,7 +591,7 @@
             });
             if (channel) grouped.get(key).channels.push(channel);
         }
-        return normalizeCollections([...grouped.values()]);
+        return importedCollections([...grouped.values()]);
     }
 
     function channelLabel(channel) {
@@ -581,6 +639,11 @@
             cueButtons: new Map(),
             video: null,
             nativeAttemptVideo: '',
+            transcriptDue: 0,
+            pageVideo: '',
+            pageSince: 0,
+            staleCues: {},
+            pendingSaves: 0,
             listeners: [],
             publicApi: null
         };
@@ -644,7 +707,7 @@
         }
 
         function isWatchPage() {
-            return location.pathname === '/watch' && !!new URL(location.href).searchParams.get('v');
+            return !!videoId();
         }
 
         function isSubscriptionsPage() {
@@ -656,7 +719,7 @@
         }
 
         function videoId() {
-            try { return new URL(location.href).searchParams.get('v') || ''; } catch (e) { return ''; }
+            return YTBFeatures.watchPageVideo(location) || '';
         }
 
         function loadState(rawData) {
@@ -671,7 +734,8 @@
 
         function persistCollections(nextCollections, actionLabel) {
             const beforeCollections = actionLabel ? normalizeCollections(runtime.collections) : null;
-            runtime.collections = normalizeCollections(nextCollections);
+            const next = runtime.collections = normalizeCollections(nextCollections);
+            runtime.pendingSaves++;
             if (runtime.activeCollectionId && runtime.activeCollectionId !== '__uncollected__' &&
                 !runtime.collections.some(collection => collection.id === runtime.activeCollectionId)) {
                 runtime.activeCollectionId = '';
@@ -683,7 +747,7 @@
                     ? YTBFeatures.RECENT_ACTIONS_KEY : '';
                 const stored = await api.storage.local.get(historyKey ? [STORAGE_KEY, historyKey] : STORAGE_KEY);
                 const full = Object.assign({}, asObject(stored && stored[STORAGE_KEY]));
-                full.ytCollections = normalizeCollections(runtime.collections);
+                full.ytCollections = next;
                 const items = { [STORAGE_KEY]: full };
                 if (historyKey && (!full.settings || full.settings.recentActionsEnabled !== false)) {
                     // Fold in any copy an older version left inside `data`.
@@ -701,13 +765,19 @@
                 return full.ytCollections;
             }).catch(error => {
                 console.warn('[YTB workspace] Could not save collections:', error);
+            }).then(saved => {
+                runtime.pendingSaves--;
+                return saved;
             });
             return runtime.writeChain;
         }
 
         function onStorageChanged(changes, area) {
             if (runtime.retired || area !== 'local' || !changes || !changes[STORAGE_KEY]) return;
+            const mine = runtime.pendingSaves ? runtime.collections : null;
             loadState(changes[STORAGE_KEY].newValue);
+            // A newer edit made here is still being saved: the echo of an older one must not replace it.
+            if (mine) runtime.collections = mine;
             scheduleReconcile(0);
         }
 
@@ -766,6 +836,8 @@
             const rootNode = document.querySelector('#ytb-yw-workspace[' + OWNED_ATTR + '="' + instanceId + '"]');
             const status = rootNode && rootNode.querySelector('.ytb-yw-status');
             if (!status) return;
+            // A polite live region: writing the same text again makes screen readers repeat it.
+            if (status.textContent === (message || '') && status.dataset.mode === (mode || '')) return;
             status.textContent = message || '';
             status.dataset.mode = mode || '';
             status.hidden = !message;
@@ -870,6 +942,9 @@
             dock.append(header, tabs, transcriptPanel, chapterPanel, status);
             workspaceHost().prepend(dock);
             setWorkspaceTab(runtime.workspaceTab);
+            // A new dock has empty lists: null matches no signature, so the next refresh fills them.
+            runtime.cueSignature = null;
+            runtime.chapterSignature = null;
             return dock;
         }
 
@@ -944,9 +1019,16 @@
             if (!runtime.workspaceOpen || runtime.retired) return;
             ensureWorkspace();
             bindVideo();
-            const cues = parseTranscriptDom(document);
+            notePageChange();
             const chapters = parseChaptersFromDOM(document);
-            const nextCueSignature = cueSignature(cues);
+            let cues = pageShowsVideo() ? parseTranscriptDom(document) : [];
+            let nextCueSignature = cueSignature(cues);
+            // YouTube can leave the previous video's segments in the panel for a while.
+            const stale = runtime.staleCues;
+            if (stale.video !== videoId() && stale.signature === nextCueSignature) {
+                cues = [];
+                nextCueSignature = '';
+            } else if (pageShowsVideo()) runtime.staleCues = {};
             const nextChapterSignature = chapterSignature(chapters);
             if (nextCueSignature !== runtime.cueSignature) {
                 runtime.cues = cues;
@@ -960,8 +1042,16 @@
             }
             updateActiveCue();
             if (!runtime.cues.length) {
-                setWorkspaceStatus('No rendered transcript cues found. Open YouTube’s transcript, then try again.', 'empty');
-            } else setWorkspaceStatus('', '');
+                // YouTube needs a second for the next page, and another for the words.
+                if (!pageShowsVideo()) setWorkspaceStatus('Waiting for YouTube to show this video…', 'loading');
+                else if (Date.now() >= runtime.transcriptDue) {
+                    setWorkspaceStatus('No rendered transcript cues found. Open YouTube’s transcript, then try again.', 'empty');
+                }
+            } else {
+                // Leave "Transcript copied." and errors alone.
+                const status = document.querySelector('#ytb-yw-workspace .ytb-yw-status');
+                if (status && /^(?:empty|loading)$/.test(status.dataset.mode || '')) setWorkspaceStatus('', '');
+            }
         }
 
         function renderTranscriptList() {
@@ -973,7 +1063,7 @@
             runtime.cueButtons.clear();
             for (const index of matches) {
                 const cue = runtime.cues[index];
-                const item = button('ytb-yw-cue', '', 'Jump to ' + formatTimestamp(cue.start));
+                const item = button('ytb-yw-cue', '', formatTimestamp(cue.start) + ' ' + cue.text);
                 item.dataset.cueIndex = String(index);
                 const time = element('span', 'ytb-yw-time', formatTimestamp(cue.start));
                 const text = element('span', 'ytb-yw-cue-text', cue.text);
@@ -1041,12 +1131,13 @@
             if (action !== 'previousChapter' && action !== 'nextChapter') return;
             bindVideo();
             if (!runtime.video) return;
-            if (!runtime.chapters.length) runtime.chapters = parseChaptersFromDOM(document);
-            const target = chapterTarget(runtime.chapters, runtime.video.currentTime, action);
+            const target = chapterTarget(parseChaptersFromDOM(document), runtime.video.currentTime, action);
             if (target !== null) seekTo(target);
         }
         function updateActiveCue() {
-            const next = findActiveCueIndex(runtime.cues, runtime.video && runtime.video.currentTime);
+            // During an ad the player's clock is the ad's.
+            const time = runtime.video && !runtime.video.closest('.ad-showing') ? runtime.video.currentTime : NaN;
+            const next = findActiveCueIndex(runtime.cues, time);
             if (next === runtime.activeCueIndex) return;
             const previousButton = runtime.cueButtons.get(runtime.activeCueIndex);
             if (previousButton) {
@@ -1059,52 +1150,87 @@
                 activeButton.classList.add('is-active');
                 activeButton.setAttribute('aria-current', 'true');
                 const list = activeButton.closest('.ytb-yw-list');
-                if (list && (activeButton.offsetTop < list.scrollTop ||
-                    activeButton.offsetTop + activeButton.offsetHeight > list.scrollTop + list.clientHeight)) {
-                    activeButton.scrollIntoView({ block: 'nearest' });
+                // Not while the reader is in the list, and only the list itself: scrollIntoView
+                // also moves the page when the workspace is out of view.
+                if (list && !list.matches(':hover') && !list.matches(':focus-within')) {
+                    const top = activeButton.getBoundingClientRect().top - list.getBoundingClientRect().top;
+                    if (top < 0 || top + activeButton.offsetHeight > list.clientHeight) {
+                        list.scrollTop += top - list.clientHeight / 3;
+                    }
                 }
             }
         }
 
-        // "Show transcript" carries a localized label. Match the word stem in
-        // YouTube's common UI languages ("transcri" covers en/fr/es/pt/nl,
-        // "transkrip" covers de/pl); the section renderer selector below is the
-        // language-independent fallback for everything else.
+        // YouTube's own transcript section is the same in every language. A button elsewhere is
+        // known by its label only, by the word stem in YouTube's common languages ("transcri"
+        // covers en/fr/es/pt/nl, "transkrip" covers de/pl). It has to be in the description or
+        // among the video's actions, and never where a channel is named: a press on
+        // "Subscribe to Jazz Transcriptions." subscribes.
         const TRANSCRIPT_LABEL_RE = /transcri|transkrip|trascrizion|расшифровк|文字起こし|스크립트/i;
 
         function renderedTranscriptButton() {
-            const selectors = [
-                'button[aria-label*="transcri" i]',
-                'button[aria-label*="transkrip" i]',
-                'button[aria-label*="文字起こし"]',
-                '[role="button"][aria-label*="transcri" i]',
-                '[role="button"][aria-label*="transkrip" i]',
-                'ytd-video-description-transcript-section-renderer button'
-            ];
-            for (const selector of selectors) {
-                const candidate = document.querySelector(selector);
-                if (candidate && !candidate.closest('#ytb-yw-workspace')) return candidate;
+            // Not our own buttons (their labels say "transcript" too), and not the panel's "Close transcript".
+            const skip = '[' + OWNED_ATTR + '],#owner,ytd-subscribe-button-renderer,' + TRANSCRIPT_PANEL_SELECTORS.join(',');
+            const buttons = selector => [...document.querySelectorAll(selector)].filter(node => !node.closest(skip));
+            return buttons('ytd-video-description-transcript-section-renderer button')[0] ||
+                buttons('#description button, #description [role="button"], #description tp-yt-paper-button, ' +
+                    'ytd-watch-metadata button, ytd-watch-metadata [role="button"]').find(candidate =>
+                    TRANSCRIPT_LABEL_RE.test(cleanText(candidate.getAttribute('aria-label') || candidate.textContent))) || null;
+        }
+
+        // The address changes about a second before the page (seen live 2026-12-23).
+        // Until then the words, the chapters and the buttons are the previous video's.
+        function pageVideo() {
+            const page = document.querySelector('ytd-watch-flexy[video-id]');
+            return page ? page.getAttribute('video-id') : videoId();
+        }
+
+        function pageShowsVideo() {
+            return pageVideo() === videoId();
+        }
+
+        // The panels follow 0.1 to 0.2 s after the page. A press on YouTube's transcript
+        // button before that opened the words of the video before.
+        const PAGE_SETTLE_MS = 700;
+
+        function pageSettled() {
+            return pageShowsVideo() && Date.now() - runtime.pageSince >= PAGE_SETTLE_MS;
+        }
+
+        // What the panel holds at the moment the page changes belongs to the video before.
+        function notePageChange() {
+            const now = pageVideo();
+            if (now === runtime.pageVideo) return;
+            const left = runtime.pageVideo ? cueSignature(parseTranscriptDom(document)) : '';
+            if (left && left !== runtime.staleCues.signature) {
+                runtime.staleCues = { video: runtime.pageVideo, signature: left };
             }
-            const candidates = document.querySelectorAll(
-                '#description button, #description tp-yt-paper-button, ytd-watch-metadata button, ytd-watch-metadata [role="button"]'
-            );
-            return [...candidates].find(candidate => TRANSCRIPT_LABEL_RE.test(cleanText(
-                candidate.getAttribute('aria-label') || candidate.textContent
-            ))) || null;
+            runtime.pageVideo = now;
+            runtime.pageSince = Date.now();
+            // The description with YouTube's button comes a moment after the page.
+            if (runtime.workspaceOpen) awaitTranscript(2000, PAGE_SETTLE_MS);
+        }
+
+        function awaitTranscript(waitMs, firstMs = 350) {
+            runtime.transcriptDue = Date.now() + waitMs;
+            setWorkspaceStatus('Waiting for YouTube to render transcript cues…', 'loading');
+            [firstMs, waitMs].forEach(ms => setTimeout(() => {
+                if (runtime.workspaceOpen) reconcile();
+            }, ms));
         }
 
         function openNativeTranscript(announceFailure) {
+            // YouTube keeps an empty, hidden transcript panel in the page, so only rendered cues count.
+            refreshWorkspaceData();
+            if (runtime.cues.length) return true;
+            if (!pageSettled()) return false;       // reconcileTranscript() asks once it is
             runtime.nativeAttemptVideo = videoId();
-            const existingPanel = queryAll(document, TRANSCRIPT_PANEL_SELECTORS)[0];
-            if (existingPanel) {
-                refreshWorkspaceData();
-                return true;
-            }
             let nativeButton = renderedTranscriptButton();
             if (!nativeButton) {
                 const expand = document.querySelector('#description-inline-expander #expand, #description #expand');
                 if (expand) {
                     try { expand.click(); } catch (e) { /* ignore */ }
+                    runtime.transcriptDue = Date.now() + 500;
                     setWorkspaceStatus('Looking for YouTube’s transcript control…', 'loading');
                     setTimeout(() => {
                         if (runtime.retired || !runtime.workspaceOpen) return;
@@ -1117,10 +1243,7 @@
                             return;
                         }
                         try { delayedButton.click(); } catch (e) { return; }
-                        setWorkspaceStatus('Waiting for YouTube to render transcript cues…', 'loading');
-                        setTimeout(() => {
-                            if (!runtime.retired && runtime.workspaceOpen) refreshWorkspaceData();
-                        }, 350);
+                        awaitTranscript(5000);
                     }, 180);
                     return true;
                 }
@@ -1133,10 +1256,7 @@
                 return false;
             }
             try { nativeButton.click(); } catch (e) { return false; }
-            setWorkspaceStatus('Waiting for YouTube to render transcript cues…', 'loading');
-            setTimeout(() => {
-                if (!runtime.retired && runtime.workspaceOpen) refreshWorkspaceData();
-            }, 350);
+            awaitTranscript(5000);
             return true;
         }
 
@@ -1185,7 +1305,9 @@
 
         function downloadTranscript() {
             if (!runtime.cues.length) return;
-            const title = document.querySelector('h1.ytd-watch-metadata, ytd-watch-metadata h1, meta[name="title"]');
+            const title = document.querySelector('h1.ytd-watch-metadata, ytd-watch-metadata h1') ||
+                // In the page's head, so a joint selector would always pick it, and it keeps the first video's title.
+                document.querySelector('meta[name="title"]');
             const name = safeFilename(title && (title.textContent || title.content));
             downloadText(name + '.txt', formatTranscriptText(runtime.cues, true));
             setWorkspaceStatus('Transcript download started.', 'success');
@@ -1209,16 +1331,42 @@
             return normalizeChannelIdentity({ channelId, handle: fromHref.handle, name: name || fromHref.name });
         }
 
+        // Everyone a card's video is by, the uploader first. YouTube's own data knows them all;
+        // the card itself names one at most, and a collaboration's says "A and 4 more".
+        function cardChannels(card) {
+            const known = typeof YTBFeatures === 'undefined' ? []
+                : YTBFeatures.tileFacts(card).channels.map(normalizeChannelIdentity).filter(Boolean);
+            return known.length ? known : [extractChannelIdentity(card)].filter(Boolean);
+        }
+
+        // Newer cards sit inside older card elements: the outer one is the card.
+        function isInnerCard(card) {
+            return !!(card.parentElement && card.parentElement.closest(VIDEO_CARD_SELECTOR));
+        }
+
+        // In the visible page only: YouTube keeps the previous channel page, header included, hidden in the DOM.
+        function channelHeader() {
+            const page = document.querySelector('ytd-browse:not([hidden])') || document;
+            return page.querySelector('ytd-c4-tabbed-header-renderer, ytd-page-header-renderer, ' +
+                'yt-page-header-renderer, yt-page-header-view-model, ytm-channel-header-renderer');
+        }
+
+        function channelActionHost() {
+            const header = channelHeader();
+            return header && (header.querySelector('#buttons, #actions, yt-flexible-actions-view-model') || header);
+        }
+
         function currentChannelIdentity() {
             const fromPath = parseChannelFromHref(location.pathname) || {};
-            const header = document.querySelector(
-                'ytd-c4-tabbed-header-renderer, ytd-page-header-renderer, yt-page-header-view-model, ytm-channel-header-renderer'
-            );
+            const header = channelHeader();
             const rendered = extractChannelIdentity(header) || {};
+            // The address says whose page it is. Today's header has no link to its own
+            // channel, only the name as a heading (seen live 2026-12-23).
             return normalizeChannelIdentity({
-                channelId: rendered.channelId || fromPath.channelId,
-                handle: rendered.handle || fromPath.handle,
-                name: rendered.name || fromPath.name
+                channelId: fromPath.channelId || !fromPath.handle && rendered.channelId,
+                handle: fromPath.handle || rendered.handle,
+                name: cleanText(header && header.querySelector('h1') && header.querySelector('h1').textContent, LIMITS.channelName) ||
+                    rendered.name || fromPath.name
             });
         }
 
@@ -1233,30 +1381,38 @@
         }
 
         function applyCollectionFilter() {
-            if (!isSubscriptionsPage()) {
+            const active = runtime.activeCollectionId;
+            if (!isSubscriptionsPage() || !active) {
                 clearFilteredCards();
                 return;
             }
-            const cards = document.querySelectorAll(VIDEO_CARD_SELECTOR);
-            cards.forEach(card => {
-                const matches = collectionViewIncludesChannel(
-                    runtime.collections, runtime.activeCollectionId, extractChannelIdentity(card));
+            // runtime.collections is normalized already; same answer as collectionViewIncludesChannel().
+            const lists = active === '__uncollected__'
+                ? runtime.collections : runtime.collections.filter(collection => collection.id === active);
+            document.querySelectorAll(VIDEO_CARD_SELECTOR).forEach(card => {
+                if (isInnerCard(card)) return;
+                const channels = cardChannels(card);
+                const member = channels.some(channel => lists.some(collection =>
+                    collection.channels.some(item => sameNormalizedChannel(item, channel))));
+                const matches = channels.length > 0 && (active === '__uncollected__' ? !member : member);
                 card.classList.toggle(FILTERED_CLASS, !matches);
             });
         }
 
         function toolbarHost() {
-            const grid = document.querySelector(
-                'ytd-browse[page-subtype="subscriptions"] ytd-rich-grid-renderer, ytd-browse ytd-rich-grid-renderer, ytm-browse ytm-rich-grid-renderer'
-            );
-            return grid && grid.parentElement || document.querySelector('ytd-browse #primary, ytm-browse');
+            // YouTube keeps the previous page (usually Home) hidden in the DOM: look in the visible one.
+            const page = document.querySelector('ytd-browse[page-subtype="subscriptions"]:not([hidden])') ||
+                document.querySelector('ytd-browse:not([hidden])') || document.querySelector('ytm-browse');
+            const grid = page && page.querySelector('ytd-rich-grid-renderer, ytm-rich-grid-renderer');
+            return grid && grid.parentElement || page && (page.querySelector('#primary') || page.localName === 'ytm-browse' && page) || null;
         }
 
         function ensureCollectionToolbar() {
             let toolbar = document.querySelector('#ytb-yw-collection-toolbar[' + OWNED_ATTR + '="' + instanceId + '"]');
-            if (toolbar && toolbar.isConnected) return toolbar;
             const host = toolbarHost();
+            if (toolbar && (!host || toolbar.parentElement === host)) return toolbar;
             if (!host) return null;
+            if (toolbar) toolbar.remove();
             toolbar = own(element('section', 'ytb-yw-collection-toolbar'));
             toolbar.id = 'ytb-yw-collection-toolbar';
             toolbar.setAttribute('aria-label', 'Subscription collections');
@@ -1304,12 +1460,12 @@
 
         function ensureChannelPageAction() {
             if (!isChannelPage()) return;
-            if (document.querySelector('#ytb-yw-channel-add[' + OWNED_ATTR + '="' + instanceId + '"]')) return;
-            const host = document.querySelector(
-                'ytd-c4-tabbed-header-renderer #buttons, ytd-page-header-renderer #buttons, yt-page-header-view-model #actions, ytm-channel-header-renderer'
-            );
+            const host = channelActionHost();
+            const present = document.querySelector('#ytb-yw-channel-add[' + OWNED_ATTR + '="' + instanceId + '"]');
+            if (!host || present && host.contains(present)) return;
             const identity = currentChannelIdentity();
-            if (!host || !identity) return;
+            if (!identity) return;
+            if (present) present.remove();
             const add = own(button('ytb-yw-button ytb-yw-channel-add', 'Collections', 'Add channel to a collection'));
             add.id = 'ytb-yw-channel-add';
             add.addEventListener('click', () => openChannelChooser(currentChannelIdentity() || identity));
@@ -1321,15 +1477,16 @@
             let enhanced = 0;
             for (const card of cards) {
                 if (enhanced >= 500) break;
+                if (isInnerCard(card)) continue;
                 if (card.querySelector(':scope > .ytb-yw-card-add[' + OWNED_ATTR + '="' + instanceId + '"]')) continue;
-                const identity = extractChannelIdentity(card);
+                const identity = cardChannels(card)[0];
                 if (!identity) continue;
                 card.classList.add(CARD_HOST_CLASS);
                 const add = own(button('ytb-yw-card-add', '+', 'Add ' + channelLabel(identity) + ' to a collection'));
                 add.addEventListener('click', event => {
                     event.preventDefault();
                     event.stopPropagation();
-                    openChannelChooser(extractChannelIdentity(card) || identity);
+                    openChannelChooser(cardChannels(card)[0] || identity);
                 });
                 card.appendChild(add);
                 enhanced++;
@@ -1380,7 +1537,8 @@
                     first.focus();
                 }
             });
-            setTimeout(() => close.focus(), 0);
+            // The callers focus their own field; only a dialog without one starts at Close.
+            setTimeout(() => { if (!dialog.contains(document.activeElement)) close.focus(); }, 0);
             return { backdrop, dialog, dismiss };
         }
 
@@ -1411,10 +1569,27 @@
             createForm.append(input, create);
             const rows = element('div', 'ytb-yw-manager-list');
 
+            // By id at the time of the click: another tab may have changed the list since it was drawn.
+            function moveCollection(id, step) {
+                const next = runtime.collections.slice();
+                const from = next.findIndex(item => item.id === id);
+                const to = from + step;
+                if (from < 0 || to < 0 || to >= next.length) return;
+                next.splice(to, 0, next.splice(from, 1)[0]);
+                persistCollections(next);
+                renderRows();
+            }
+
             function renderRows() {
+                // Everything is drawn again after each change: keep unfolded lists and the focus where they were.
+                const unfolded = new Set([...rows.querySelectorAll('details[open]')].map(node => node.dataset.collection));
+                const active = rows.contains(document.activeElement) ? document.activeElement : null;
+                const activeRow = active && active.closest('.ytb-yw-manager-row').dataset.collection;
+                const activeLabel = active && active.getAttribute('aria-label');
                 const fragment = document.createDocumentFragment();
                 runtime.collections.forEach((collection, index) => {
                     const row = element('div', 'ytb-yw-manager-row');
+                    row.dataset.collection = collection.id;
                     const name = element('input', 'ytb-yw-input');
                     name.value = collection.name;
                     name.maxLength = LIMITS.collectionName;
@@ -1440,34 +1615,23 @@
                         collection.channels.length + ' channels');
                     const up = button('ytb-yw-icon-button', '↑', 'Move ' + collection.name + ' up');
                     up.disabled = index === 0;
-                    up.addEventListener('click', () => {
-                        const next = runtime.collections.slice();
-                        const moved = next.splice(index, 1)[0];
-                        next.splice(index - 1, 0, moved);
-                        persistCollections(next);
-                        renderRows();
-                    });
+                    up.addEventListener('click', () => moveCollection(collection.id, -1));
                     const down = button('ytb-yw-icon-button', '↓', 'Move ' + collection.name + ' down');
                     down.disabled = index === runtime.collections.length - 1;
-                    down.addEventListener('click', () => {
-                        const next = runtime.collections.slice();
-                        const moved = next.splice(index, 1)[0];
-                        next.splice(index + 1, 0, moved);
-                        persistCollections(next);
-                        renderRows();
-                    });
+                    down.addEventListener('click', () => moveCollection(collection.id, 1));
                     const duplicate = button('ytb-yw-button', 'Duplicate', 'Duplicate ' + collection.name);
                     duplicate.disabled = runtime.collections.length >= LIMITS.collections;
                     duplicate.addEventListener('click', () => {
-                        const copy = Object.assign({}, collection, {
+                        const next = runtime.collections.slice();
+                        const at = next.findIndex(item => item.id === collection.id);
+                        if (at < 0) return;
+                        next.splice(at + 1, 0, Object.assign({}, next[at], {
                             id: createCollectionId(),
-                            name: cleanText(collection.name + ' copy', LIMITS.collectionName),
-                            channels: collection.channels.map(channel => Object.assign({}, channel)),
+                            name: cleanText(next[at].name + ' copy', LIMITS.collectionName),
+                            channels: next[at].channels.map(channel => Object.assign({}, channel)),
                             createdAt: Date.now(),
                             updatedAt: Date.now()
-                        });
-                        const next = runtime.collections.slice();
-                        next.splice(index + 1, 0, copy);
+                        }));
                         persistCollections(next);
                         renderRows();
                     });
@@ -1479,6 +1643,8 @@
                         renderRows();
                     });
                     const channelDetails = element('details', 'ytb-yw-manager-channels');
+                    channelDetails.dataset.collection = collection.id;
+                    if (unfolded.has(collection.id)) channelDetails.setAttribute('open', '');
                     const summary = element('summary', '', collection.channels.length
                         ? 'Manage channels' : 'No channels');
                     channelDetails.appendChild(summary);
@@ -1488,10 +1654,11 @@
                         const removeChannel = button('ytb-yw-icon-button ytb-yw-danger', '×',
                             'Remove ' + channelLabel(channel) + ' from ' + collection.name);
                         removeChannel.addEventListener('click', () => {
-                            const channels = collection.channels.filter(
-                                item => !sameChannelIdentity(item, channel));
                             persistCollections(runtime.collections.map(item => item.id === collection.id
-                                ? Object.assign({}, item, { channels, updatedAt: Date.now() }) : item),
+                                ? Object.assign({}, item, {
+                                    channels: item.channels.filter(other => !sameChannelIdentity(other, channel)),
+                                    updatedAt: Date.now()
+                                }) : item),
                                 'Removed a channel from a YouTube subscription collection');
                             renderRows();
                         });
@@ -1500,8 +1667,14 @@
                     });
                     row.append(name, color, count, up, down, duplicate, remove, channelDetails);
                     fragment.appendChild(row);
-                });                if (!runtime.collections.length) fragment.appendChild(element('p', 'ytb-yw-empty', 'No collections yet.'));
+                });
+                if (!runtime.collections.length) fragment.appendChild(element('p', 'ytb-yw-empty', 'No collections yet.'));
                 rows.replaceChildren(fragment);
+                if (!active) return;
+                const row = [...rows.children].find(node => node.dataset.collection === activeRow);
+                const again = row && [...row.querySelectorAll('button, input')]
+                    .find(node => !node.disabled && node.getAttribute('aria-label') === activeLabel);
+                (again || row && row.querySelector('summary') || input).focus();
             }
 
             createForm.addEventListener('submit', event => {
@@ -1535,7 +1708,7 @@
                     persistCollections(imported, 'Imported YouTube subscription collections from JSON');
                     renderRows();
                 } catch (e) {
-                    alert('That file is not a valid collections JSON export.');
+                    alert('No collections found in that file. Nothing was changed.');
                 }
                 file.value = '';
             });
@@ -1553,7 +1726,7 @@
                         'Imported YouTube subscription collections from CSV');
                     renderRows();
                 } catch (e) {
-                    alert('That file is not a valid collections CSV export.');
+                    alert('No collections found in that file. Nothing was changed.');
                 }
                 csvFile.value = '';
             });
@@ -1648,24 +1821,30 @@
             if (runtime.workspaceOpen) {
                 ensureWorkspace();
                 refreshWorkspaceData();
+                // Open from the video before: this one's words are wanted too.
+                if (!runtime.cues.length && runtime.nativeAttemptVideo !== videoId() && pageSettled() &&
+                    renderedTranscriptButton()) openNativeTranscript(false);
             }
         }
 
         function reconcile() {
             if (runtime.retired || !runtime.loaded) return;
             if (location.href !== runtime.lastUrl) {
-                const oldVideo = runtime.lastUrl;
+                const oldUrl = runtime.lastUrl;
                 runtime.lastUrl = location.href;
-                if (oldVideo !== location.href) {
-                    runtime.cueSignature = '';
-                    runtime.chapterSignature = '';
+                // A link to a time in this video (&t=) is another address, not another video.
+                if (!new RegExp('(v=|/live/)' + videoId()).test(oldUrl)) {
+                    runtime.cueSignature = null;
+                    runtime.chapterSignature = null;
                     runtime.cues = [];
                     runtime.chapters = [];
                     runtime.nativeAttemptVideo = '';
+                    runtime.transcriptDue = 0;
                     runtime.activeCueIndex = -1;
                     unbindVideo();
                 }
             }
+            notePageChange();
             reconcileTranscript();
             reconcileCollections();
         }
@@ -1674,15 +1853,19 @@
             const elementNode = node && node.nodeType === 1 ? node : node && node.parentElement;
             if (!elementNode || !elementNode.matches) return false;
             if (elementNode.closest && elementNode.closest('[' + OWNED_ATTR + ']')) return false;
+            const bars = '.ytp-right-controls,.ytp-left-controls';
             const selector = [
-                '.ytp-right-controls', '.ytp-left-controls', '#secondary-inner',
+                '#secondary-inner',
                 ...TRANSCRIPT_SEGMENT_SELECTORS, ...TRANSCRIPT_PANEL_SELECTORS,
+                'ytd-video-description-transcript-section-renderer',
                 'ytd-macro-markers-list-item-renderer', 'ytd-chapter-renderer',
                 'ytd-rich-grid-renderer', VIDEO_CARD_SELECTOR,
-                'ytd-c4-tabbed-header-renderer', 'ytd-page-header-renderer'
+                'ytd-c4-tabbed-header-renderer', 'ytd-page-header-renderer', 'yt-page-header-renderer'
             ].join(',');
             try {
-                return elementNode.matches(selector) || !!elementNode.querySelector(selector) || !!elementNode.closest(selector);
+                // The player's clock changes inside the control bars every second: only a new bar matters.
+                return elementNode.matches(selector + ',' + bars) || !!elementNode.querySelector(selector + ',' + bars) ||
+                    !!elementNode.closest(selector);
             } catch (e) {
                 return true;
             }
@@ -1713,22 +1896,23 @@
         if (api.storage.onChanged && api.storage.onChanged.addListener) {
             api.storage.onChanged.addListener(onStorageChanged);
         }
-        Promise.resolve(api.storage.local.get(STORAGE_KEY)).then(stored => {
+        const start = attempt => Promise.resolve(api.storage.local.get(STORAGE_KEY)).then(stored => {
             if (runtime.retired) return;
             loadState(stored && stored[STORAGE_KEY]);
             runtime.loaded = true;
             reconcile();
-            if (!document.body) return;
             runtime.observer = new MutationObserver(records => {
                 if (records.some(record => [...record.addedNodes, ...record.removedNodes]
                     .some(nodeTouchesRelevantUi))) scheduleReconcile(80);
             });
-            runtime.observer.observe(document.body, { childList: true, subtree: true });
+            // Not <body>: on a slow line the settings can be here before it.
+            runtime.observer.observe(document.documentElement, { childList: true, subtree: true });
         }).catch(error => {
             console.warn('[YTB workspace] Could not load settings:', error);
-            runtime.loaded = true;
-            reconcile();
+            // Never go on with an empty list: the next edit would save it over the stored collections.
+            if (!runtime.retired && !runtime.loaded && attempt < 5) setTimeout(() => start(attempt + 1), 1000 * attempt);
         });
+        start(1);
 
         listen(document, 'ytb-workspace-action', onWorkspaceAction, true);
         listen(document, 'yt-navigate-start', () => scheduleReconcile(0), true);
@@ -1736,16 +1920,18 @@
         listen(document, 'yt-page-data-updated', () => scheduleReconcile(50), true);
         listen(window, 'popstate', () => scheduleReconcile(0));
         runtime.urlTimer = setInterval(() => {
-            if (runtime.retired) return;
+            // A safety net for missed changes; nobody sees a hidden tab.
+            if (runtime.retired || document.hidden && location.href === runtime.lastUrl) return;
             const transcriptExpected = isEnabled('ytTranscriptWorkspace') && isWatchPage();
             const collectionsExpected = isEnabled('ytCollectionsEnabled');
-            const playerMissing = transcriptExpected &&
+            // Only what can be repaired: without a place for it, a full pass every 750 ms changes nothing.
+            const playerMissing = transcriptExpected && !!findPlayerControls() &&
                 !document.querySelector('#ytb-yw-player-button[' + OWNED_ATTR + '="' + instanceId + '"]');
             const workspaceMissing = runtime.workspaceOpen &&
                 !document.querySelector('#ytb-yw-workspace[' + OWNED_ATTR + '="' + instanceId + '"]');
-            const toolbarMissing = collectionsExpected && isSubscriptionsPage() &&
+            const toolbarMissing = collectionsExpected && isSubscriptionsPage() && !!toolbarHost() &&
                 !document.querySelector('#ytb-yw-collection-toolbar[' + OWNED_ATTR + '="' + instanceId + '"]');
-            const channelActionMissing = collectionsExpected && isChannelPage() &&
+            const channelActionMissing = collectionsExpected && isChannelPage() && !!channelActionHost() &&
                 !document.querySelector('#ytb-yw-channel-add[' + OWNED_ATTR + '="' + instanceId + '"]');
             if (location.href !== runtime.lastUrl || playerMissing || workspaceMissing ||
                 toolbarMissing || channelActionMissing) scheduleReconcile(0);

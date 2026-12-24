@@ -105,7 +105,7 @@
 #ytbtw-player-panel input,
 #ytbtw-player-panel select,
 #ytbtw-player-panel button {
-    border: 1px solid #53535f;
+    border: 1px solid #7a7a85;
     border-radius: 6px;
     background: #0e0e10;
     color: #efeff1;
@@ -152,7 +152,7 @@
 #ytbtw-sidebar-tools button {
     min-width: 0;
     box-sizing: border-box;
-    border: 1px solid #53535f;
+    border: 1px solid #7a7a85;
     border-radius: 6px;
     background: #0e0e10;
     color: #efeff1;
@@ -179,6 +179,17 @@
 
 .ytbtw-sidebar-pinned {
     order: var(--ytbtw-sidebar-order, -1) !important;
+}
+
+.ytbtw-sidebar-sorted {
+    display: flex !important;
+    flex-direction: column;
+}
+
+/* A folded sidebar is as wide as one picture: no room beside or on it. */
+.side-nav--collapsed #ytbtw-sidebar-tools,
+.side-nav--collapsed .ytbtw-sidebar-actions {
+    display: none !important;
 }
 
 .ytbtw-sidebar-action-host {
@@ -240,7 +251,7 @@
 #ytbtw-sidebar-manager button,
 #ytbtw-sidebar-manager input {
     box-sizing: border-box;
-    border: 1px solid #53535f;
+    border: 1px solid #7a7a85;
     border-radius: 6px;
     background: #0e0e10;
     color: #efeff1;

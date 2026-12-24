@@ -29,7 +29,6 @@
         threshold: $('set-threshold'),
         exportBtn: $('export-btn'),
         importBtn: $('import-btn'),
-        importFile: $('import-file'),
         copyBtn: $('copy-btn'),
         optionsBtn: $('options-btn'),
         status: $('status'),
@@ -141,59 +140,46 @@
         sel.value = val;
     }
 
-    function status(msg, isErr) {
-        els.status.textContent = msg;
-        els.status.classList.toggle('err', !!isErr);
-        if (msg) setTimeout(() => { els.status.textContent = ''; els.status.classList.remove('err'); }, 3500);
-    }
+    const status = (msg, isErr) => YTB.say(els.status, msg, isErr, 5000);
+    const twStatus = (msg, isErr) => YTB.say(els.twStatus, msg, isErr, 5000);
 
-    function twStatus(msg, isErr) {
-        els.twStatus.textContent = msg;
-        els.twStatus.classList.toggle('err', !!isErr);
-        if (msg) setTimeout(() => { els.twStatus.textContent = ''; els.twStatus.classList.remove('err'); }, 3500);
-    }
-
-    async function commit() {
-        data = await YTB.save(data);
+    // Saves and redraws, then `say`s the message. When the browser refuses the
+    // write, the popup goes back to what is stored and says that instead.
+    async function commit(message, say) {
+        try {
+            data = await YTB.save(data);
+        } catch (e) {
+            data = await YTB.load().catch(() => data);
+            render();
+            for (const tell of say ? [say] : [status, twStatus]) tell('Could not save: ' + String(e && e.message || e), true);
+            return false;
+        }
         render();
+        if (message) say(message);
+        return true;
     }
 
     /* ---- YouTube actions ---- */
     async function addChannel() {
         const info = YTB.parseChannelInput(els.addInput.value);
-        if (!info) { status('Enter a channel handle, URL, or name.', true); return; }
-        if (YTB.addChannel(data, info)) {
-            await commit();
-            status('Blocked ' + YTB.channelLabel(info));
-            els.addInput.value = '';
-        } else {
-            status('Already in the block list.', true);
-        }
+        if (!info) { status(YTB.channelInputError(els.addInput.value), true); return; }
+        if (!YTB.addChannel(data, info)) { status('Already in the block list.', true); return; }
+        if (await commit('Blocked ' + YTB.channelLabel(info), status)) els.addInput.value = '';
     }
 
     /* ---- Twitch actions ---- */
     async function addTwitchChannel() {
         const info = YTB.parseTwitchChannelInput(els.twAddInput.value);
         if (!info) { twStatus('Enter a channel name or twitch.tv URL.', true); return; }
-        if (YTB.addTwitchChannel(data, info)) {
-            await commit();
-            twStatus('Blocked ' + YTB.twitchChannelLabel(info));
-            els.twAddInput.value = '';
-        } else {
-            twStatus('Already in the block list.', true);
-        }
+        if (!YTB.addTwitchChannel(data, info)) { twStatus('Already in the block list.', true); return; }
+        if (await commit('Blocked ' + YTB.twitchChannelLabel(info), twStatus)) els.twAddInput.value = '';
     }
 
     async function addTwitchCategory() {
         const info = YTB.parseTwitchCategoryInput(els.twAddInput.value);
         if (!info) { twStatus('Enter a category name or its directory URL.', true); return; }
-        if (YTB.addTwitchCategory(data, info)) {
-            await commit();
-            twStatus('Blocked category ' + YTB.twitchCategoryLabel(info));
-            els.twAddInput.value = '';
-        } else {
-            twStatus('Already in the block list.', true);
-        }
+        if (!YTB.addTwitchCategory(data, info)) { twStatus('Already in the block list.', true); return; }
+        if (await commit('Blocked category ' + YTB.twitchCategoryLabel(info), twStatus)) els.twAddInput.value = '';
     }
 
     async function saveSettings() {
@@ -226,23 +212,6 @@
         status('Exported block list.');
     }
 
-    function doImport(file) {
-        const reader = new FileReader();
-        reader.onload = async () => {
-            try {
-                const obj = JSON.parse(reader.result);
-                if (!YTB.isValidPayload(obj)) throw new Error('bad');
-                const res = YTB.mergeImport(data, obj);
-                data = await YTB.save(res.data);
-                render();
-                status('Imported +' + res.addedChannels + ' channels, +' + res.addedVideos + ' videos.');
-            } catch (e) {
-                status('Could not read that file.', true);
-            }
-        };
-        reader.readAsText(file);
-    }
-
     async function doCopy() {
         try {
             await navigator.clipboard.writeText(JSON.stringify(data, null, 2));
@@ -261,8 +230,12 @@
         els.addBtn.addEventListener('click', addChannel);
         els.addInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') addChannel(); });
         els.exportBtn.addEventListener('click', doExport);
-        els.importBtn.addEventListener('click', () => els.importFile.click());
-        els.importFile.addEventListener('change', (e) => { if (e.target.files[0]) doImport(e.target.files[0]); e.target.value = ''; });
+        // Firefox closes this popup as soon as a file picker opens (bug
+        // 1292701), so the file is chosen on the settings page.
+        els.importBtn.addEventListener('click', () => {
+            api.tabs.create({ url: api.runtime.getURL('src/options.html#import-btn') }).catch(() => {});
+            window.close();
+        });
         els.copyBtn.addEventListener('click', doCopy);
         els.optionsBtn.addEventListener('click', () => {
             api.runtime.openOptionsPage();

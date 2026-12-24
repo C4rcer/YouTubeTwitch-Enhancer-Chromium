@@ -38,7 +38,7 @@
 
 .ytb-site-nav a:hover { text-decoration: none; color: var(--text); }
 .ytb-site-nav a.active,
-.ytb-mode-group button.active { color: #fff; background: var(--accent); }
+.ytb-mode-group button.active { color: #fff; background: var(--accent-fill); }
 .ytb-site-nav a.active.twitch { background: var(--twitch, #9147ff); }
 
 .ytb-settings-search { min-width: 0; }
@@ -87,7 +87,8 @@
     line-height: 1;
 }
 
-.ytb-settings-section.ytb-collapsed > :not(h2) { display: none !important; }
+/* A search shows what it finds in a collapsed section too. */
+body:not(.ytb-searching) .ytb-settings-section.ytb-collapsed > :not(h2) { display: none !important; }
 .ytb-dynamic-section { border-top: 1px solid var(--border); }
 .ytb-section-description { margin: 0 0 12px; font-size: 12px; }
 .ytb-dynamic-section h3 { margin: 16px 0 6px; font-size: 12px; }
@@ -163,7 +164,7 @@
     font-weight: 700;
     text-align: center;
 }
-.ytb-state.active { color: #fff; border-color: var(--ok); background: var(--ok); }
+.ytb-state.active { color: var(--bg); border-color: var(--ok); background: var(--ok); }
 
 .ytb-import-preview {
     margin-top: 10px;

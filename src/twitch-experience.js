@@ -77,6 +77,9 @@
             return { recoverable: false, kind: 'inactive' };
         }
 
+        // Paused without an error message on screen: the viewer paused it.
+        if (state.paused && !state.hasErrorNode) return { recoverable: false, kind: 'inactive' };
+
         const code = Number(state.mediaErrorCode) || 0;
         if (code === 2) return { recoverable: true, kind: 'media-network' };
         if (code === 3) return { recoverable: true, kind: 'media-decode' };
@@ -131,11 +134,16 @@
         return candidates[selected + 1].option;
     }
 
+    // Twitch gives a live stream a made-up duration instead of Infinity: 2^30 s,
+    // or 2^63 microseconds. Its `seekable` ends there too, until data has come.
+    const MADE_UP_SECONDS = 1073741824;
+
     function lastRangeEnd(ranges) {
         if (!ranges) return null;
         try {
             if (typeof ranges.length === 'number' && typeof ranges.end === 'function') {
-                return ranges.length ? Number(ranges.end(ranges.length - 1)) : null;
+                const end = ranges.length ? Number(ranges.end(ranges.length - 1)) : null;
+                return end < MADE_UP_SECONDS ? end : null;
             }
             if (Array.isArray(ranges) && ranges.length) {
                 const last = ranges[ranges.length - 1];
@@ -161,9 +169,9 @@
 
     function liveDelaySeconds(media) {
         if (!media) return null;
-        const edge = lastRangeEnd(media.seekable);
+        // Downloaded data first: on a live stream `seekable` ends there too, or at a made-up finite duration.
         const bufferedEdge = lastRangeEnd(media.buffered);
-        const liveEdge = Number.isFinite(edge) ? edge : bufferedEdge;
+        const liveEdge = Number.isFinite(bufferedEdge) ? bufferedEdge : lastRangeEnd(media.seekable);
         const current = Number(media.currentTime);
         if (!Number.isFinite(liveEdge) || !Number.isFinite(current)) return null;
         return Math.max(0, liveEdge - current);
@@ -172,10 +180,9 @@
     function formatDelay(seconds) {
         if (!Number.isFinite(seconds)) return '';
         if (seconds < 2) return 'Live';
-        if (seconds < 60) return Math.round(seconds) + 's behind';
-        const mins = Math.floor(seconds / 60);
-        const secs = Math.round(seconds % 60);
-        return mins + 'm ' + secs + 's behind';
+        const total = Math.round(seconds);
+        if (total < 60) return total + 's behind';
+        return Math.floor(total / 60) + 'm ' + total % 60 + 's behind';
     }
 
     function seekTarget(currentTime, direction, step, ranges, duration) {
@@ -369,10 +376,16 @@
         try {
             const title = entry.querySelector(
                 '[data-a-target="side-nav-title"], [data-a-target="side-nav-card-title"], ' +
-                '[data-test-selector="side-nav-card-title"], p, [aria-label]'
+                '[data-test-selector="side-nav-card-title"]'
             );
-            label = String(title && (title.getAttribute && title.getAttribute('aria-label') ||
-                title.textContent) || anchor.getAttribute && anchor.getAttribute('aria-label') ||
+            // A folded row is a picture; its only text is "Live, Just Chatting".
+            const picture = title ? null : entry.querySelector('img[alt]');
+            const text = title || picture && picture.getAttribute('alt') ? null
+                : entry.querySelector('p, [aria-label]');
+            const named = title || text;
+            label = String(named && (named.getAttribute && named.getAttribute('aria-label') ||
+                named.textContent) || picture && picture.getAttribute('alt') ||
+                anchor.getAttribute && anchor.getAttribute('aria-label') ||
                 login).trim().replace(/\s+/g, ' ').slice(0, 80);
         } catch (e) { label = login; }
         return { login, href: String(href), label: label || login,
@@ -500,8 +513,8 @@
         let retired = false;
         let currentView = 'all';
         let sidebarQuery = '';
-        let sidebarSequence = 0;
         let managerLogin = '';
+        let managerSignature = '';
         let lastFocus = null;
         let overlayActive = false;
         let overlayMove = null;
@@ -512,6 +525,7 @@
         const sidebarLabels = new Map();
         let lastMediaTime = null;
         let lastMediaProgressAt = now();
+        let lastHealthCheckAt = now();
         let cancelledSignature = '';
         let pendingQualityRequest = '';
         const recovery = { attempt: 0, timer: null, kind: '', signature: '' };
@@ -630,7 +644,8 @@
             const path = String(loc && loc.pathname || '');
             if (/^\/videos\/\d+/.test(path) || /\/clip\//.test(path) ||
                     String(loc && loc.hostname || '').startsWith('clips.')) return false;
-            return !video || !Number.isFinite(Number(video.duration)) || Number(video.duration) === Infinity;
+            const duration = Number(video && video.duration);
+            return !video || !Number.isFinite(duration) || duration >= MADE_UP_SECONDS;
         }
 
         function visibleNode(node) {
@@ -661,6 +676,12 @@
                 lastMediaProgressAt = now();
                 cancelledSignature = '';
             }
+            // Time spent paused, in a hidden tab or asleep is not a stall.
+            const checkedAt = now();
+            if (!video || video.paused || doc.hidden || checkedAt - lastHealthCheckAt > 10000) {
+                lastMediaProgressAt = checkedAt;
+            }
+            lastHealthCheckAt = checkedAt;
             return {
                 mediaErrorCode: video && video.error && video.error.code || 0,
                 networkState: video && video.networkState,
@@ -698,13 +719,13 @@
                 setRecoveryStatus('', false);
             }
             recovery.attempt = 0;
+            recovery.reported = false;
             recovery.kind = '';
             recovery.signature = '';
         }
 
         function idleRecovery() {
-            const wasActive = !!(recovery.timer || recovery.attempt ||
-                diagnostics.status !== 'idle');
+            const wasActive = !!(recovery.timer || recovery.attempt);
             resetRecovery(false);
             if (wasActive) saveDiagnostics({ status: 'idle', attempts: 0 });
         }
@@ -720,13 +741,17 @@
             }
         }
 
-        function goLive() {
+        function goLive(stuck) {
             const video = playerVideo();
-            if (!video) return false;
-            const edge = lastRangeEnd(video.seekable);
+            if (!video || !isLivePage(video)) return false;
+            let edge = lastRangeEnd(video.buffered);
+            if (!Number.isFinite(edge)) edge = lastRangeEnd(video.seekable);
             if (!Number.isFinite(edge)) return false;
             try {
-                video.currentTime = Math.max(firstRangeStart(video.seekable) || 0, edge - 0.05);
+                // Keep a little data in hand: landing on the very last frame makes the player stop and load.
+                if (edge - 1.5 > video.currentTime) video.currentTime = edge - 1.5;
+                // A stuck player has nothing to lose: a tiny seek can wake it.
+                else if (stuck) video.currentTime = Math.max(firstRangeStart(video.buffered) || 0, edge - 0.05);
                 const play = video.play && video.play();
                 if (play && typeof play.catch === 'function') play.catch(() => {});
                 updateDelay();
@@ -803,13 +828,18 @@
             if (retired || !enabled || !playerRecoveryEnabled) return;
             const video = playerVideo();
             if (!video) return;
+            // It may have recovered, or been paused, while the retry was waiting.
+            if (!classifyRecoverablePlayerState(mediaState(video)).recoverable) {
+                checkPlayerHealth();
+                return;
+            }
             recovery.attempt++;
             setRecoveryStatus('Retrying playback ' + recovery.attempt + '/' + playerOptions.maxRetries, true);
             saveDiagnostics({ status: 'retrying', attempts: recovery.attempt,
                 lastErrorKind: recovery.kind, lastErrorAt: now() });
 
             if (recovery.attempt >= playerOptions.fallbackAfter) applyQualityFallback();
-            if (isLivePage(video)) goLive();
+            if (isLivePage(video)) goLive(true);
             const retryButton = playerContainer() && playerContainer().querySelector(
                 '[data-a-target="player-error-retry-button"], ' +
                 '[data-test-selector="player-error-retry-button"]'
@@ -829,8 +859,12 @@
             if (recovery.timer || recovery.attempt >= playerOptions.maxRetries || signature === cancelledSignature) {
                 if (recovery.attempt >= playerOptions.maxRetries) {
                     setRecoveryStatus('Recovery stopped after ' + playerOptions.maxRetries + ' attempts', false);
-                    saveDiagnostics({ status: 'failed', attempts: recovery.attempt,
-                        lastErrorKind: kind, lastErrorAt: now() });
+                    if (!recovery.reported) {
+                        // Once: this runs on every check for as long as the player stays dead.
+                        recovery.reported = true;
+                        saveDiagnostics({ status: 'failed', attempts: recovery.attempt,
+                            lastErrorKind: kind, lastErrorAt: now() });
+                    }
                 }
                 return;
             }
@@ -858,8 +892,9 @@
                 return;
             }
             const delay = liveDelaySeconds(video);
-            chip.textContent = formatDelay(delay);
-            chip.hidden = !chip.textContent;
+            const text = formatDelay(delay);
+            if (chip.textContent !== text) chip.textContent = text;
+            chip.hidden = !text;
             chip.dataset.state = Number.isFinite(delay) && delay < 2 ? 'live' : 'behind';
         }
 
@@ -878,13 +913,16 @@
             const state = mediaState(video);
             const decision = classifyRecoverablePlayerState(state);
             if (!decision.recoverable) {
-                if (recovery.attempt || recovery.timer) resetRecovery(true);
+                if (!recovery.attempt && !recovery.timer) return;
+                if (decision.kind === 'inactive') idleRecovery();
+                else resetRecovery(true);
                 return;
             }
             const signature = decision.kind + ':' + (state.mediaErrorCode || 0);
             if (recovery.signature && recovery.signature !== signature) {
                 cancelRecovery(false);
                 recovery.attempt = 0;
+                recovery.reported = false;
             }
             scheduleRecovery(decision.kind, signature);
         }
@@ -947,6 +985,7 @@
             value('fontScale', Math.round(overlayOptions.fontScale * 100), '%');
             checked('clickThrough', overlayOptions.clickThrough);
             checked('interactive', overlayOptions.interactive);
+            checked('autoHide', overlayOptions.autoHideMs > 0);
         }
 
         function createPlayerPanel(container) {
@@ -1047,6 +1086,7 @@
             }
             const clickThrough = checkbox('Click-through overlay', 'clickThrough', overlayOptions.clickThrough);
             const interactive = checkbox('Allow chat interaction/input', 'interactive', overlayOptions.interactive);
+            const autoHide = checkbox('Hide while the mouse rests for 5 seconds', 'autoHide', overlayOptions.autoHideMs > 0);
 
             function saveOverlayPanel() {
                 overlayOptions = normalizeOverlay({
@@ -1054,7 +1094,7 @@
                     opacity: Number(opacity.input.value) / 100,
                     width: Number(width.input.value),
                     fontScale: Number(font.input.value) / 100,
-                    autoHideMs: overlayOptions.autoHideMs,
+                    autoHideMs: autoHide.checked ? overlayOptions.autoHideMs || 5000 : 0,
                     clickThrough: clickThrough.checked,
                     interactive: interactive.checked
                 });
@@ -1063,7 +1103,7 @@
                 saveOverlayPreferences();
                 applyOverlayOptions();
             }
-            for (const control of [placement, opacity.input, width.input, font.input, clickThrough, interactive]) {
+            for (const control of [placement, opacity.input, width.input, font.input, clickThrough, interactive, autoHide]) {
                 control.addEventListener('change', saveOverlayPanel);
             }
 
@@ -1109,8 +1149,6 @@
             });
             const delay = doc.createElement('span');
             delay.id = 'ytbtw-live-delay';
-            delay.setAttribute('role', 'status');
-            delay.setAttribute('aria-live', 'polite');
             const status = makeButton('ytbtw-recovery-status', '', 'Playback recovery status');
             status.hidden = true;
             status.disabled = true;
@@ -1144,17 +1182,27 @@
             updateDelay();
         }
 
+        // In a folded sidebar the link inside a card has the card's class too
+        // (verified live 2026-12-23): one channel, not two.
+        function outerCard(card) {
+            for (;;) {
+                const above = card && card.parentElement;
+                const outer = above && above.closest && above.closest('.side-nav-card');
+                if (!outer) return card;
+                card = outer;
+            }
+        }
+
         function sidebarCards(rootNode) {
             const selector = '.side-nav-card';
             if (!rootNode) return [];
             const cards = [];
             try {
-                if (rootNode.matches && rootNode.matches(selector)) cards.push(rootNode);
                 const closest = rootNode.closest && rootNode.closest(selector);
                 if (closest) cards.push(closest);
                 if (rootNode.querySelectorAll) cards.push(...rootNode.querySelectorAll(selector));
             } catch (e) { /* transient DOM */ }
-            return [...new Set(cards)];
+            return [...new Set(cards.map(outerCard))];
         }
 
         function mutationsRemoveSidebarCards(records) {
@@ -1230,6 +1278,7 @@
             if (wrap) {
                 wrap.classList.remove('ytbtw-sidebar-filtered', 'ytbtw-sidebar-pinned');
                 wrap.style.removeProperty('--ytbtw-sidebar-order');
+                if (wrap.parentElement) wrap.parentElement.classList.remove('ytbtw-sidebar-sorted');
             }
             const host = card.matches && card.matches('a[href]') ? card.parentElement : card;
             const actions = host && host.querySelector &&
@@ -1239,7 +1288,6 @@
             if (card.dataset) {
                 delete card.dataset.ytbtwSidebarLogin;
                 delete card.dataset.ytbtwSidebarSignature;
-                delete card.dataset.ytbtwSidebarSequence;
             }
             sidebarEntries.delete(card);
         }
@@ -1257,7 +1305,6 @@
             if (card.dataset.ytbtwSidebarSignature !== identity.signature) {
                 card.dataset.ytbtwSidebarSignature = identity.signature;
             }
-            card.dataset.ytbtwSidebarSequence ||= String(sidebarSequence++);
             if (!sidebarLabels.has(identity.login) && sidebarLabels.size >= 500) {
                 sidebarLabels.delete(sidebarLabels.keys().next().value);
             }
@@ -1274,7 +1321,8 @@
                 clearSidebarDecorations();
                 return null;
             }
-            const first = doc.querySelector('.side-nav-card');
+            // Beside the first card's wrapper, not inside it: the filter hides whole wrappers.
+            const first = sidebarWrap(doc.querySelector('.side-nav-card'));
             const parent = first && first.parentElement;
             if (!parent) return toolbar;
             if (toolbar && toolbar.parentElement === parent) return toolbar;
@@ -1333,13 +1381,16 @@
 
         function applySidebarView() {
             const cards = [];
+            const lists = new Map();
+            // By place in the page: of a channel in two sections the upper row stays.
+            const places = new Map([...doc.querySelectorAll('.side-nav-card')].map((card, index) => [card, index]));
             for (const card of [...sidebarEntries]) {
                 if (!card.isConnected) { clearSidebarCard(card); continue; }
                 const identity = extractSidebarIdentity(card);
                 if (!identity) { clearSidebarCard(card); continue; }
                 if (card.dataset.ytbtwSidebarSignature !== identity.signature) decorateSidebarCard(card);
                 cards.push({ card, login: identity.login, label: identity.label,
-                    nativeIndex: Number(card.dataset.ytbtwSidebarSequence) || 0 });
+                    nativeIndex: places.get(card) || 0 });
             }
             cards.sort((a, b) => a.nativeIndex - b.nativeIndex);
             const seenLogins = new Set();
@@ -1347,7 +1398,9 @@
                 item.duplicate = seenLogins.has(item.login);
                 seenLogins.add(item.login);
             }
-            const projected = sidebarProjection(sidebarModel, cards, sidebarQuery, currentView);
+            // Folded, the search box is out of sight: its text must not hide channels then.
+            const query = doc.querySelector('.side-nav--collapsed') ? '' : sidebarQuery;
+            const projected = sidebarProjection(sidebarModel, cards, query, currentView);
             const byLogin = new Map(projected.map(item => [item.login, item]));
             let shown = 0;
             for (const item of cards) {
@@ -1363,9 +1416,13 @@
                 } else {
                     wrap.style.removeProperty('--ytbtw-sidebar-order');
                 }
+                const list = wrap.parentElement;
+                if (list) lists.set(list, pinned || !!lists.get(list));
                 if (visible) shown++;
                 updateSidebarAction(item.card, extractSidebarIdentity(item.card));
             }
+            // Twitch's list is a plain block, where an order has no effect.
+            for (const [list, sorted] of lists) list.classList.toggle('ytbtw-sidebar-sorted', sorted);
             const status = doc.querySelector('#ytbtw-sidebar-tools [role="status"]');
             if (status && status.textContent !== shown + ' channels shown') {
                 status.textContent = shown + ' channels shown';
@@ -1434,6 +1491,16 @@
         function renderSidebarManager() {
             const panel = doc.getElementById('ytbtw-sidebar-manager');
             if (!panel) return;
+            // Every save in any tab comes through here: only a change of the groups redraws the dialog.
+            const signature = JSON.stringify([managerLogin, sidebarModel.groups]);
+            if (panel.firstChild && signature === managerSignature) return;
+            managerSignature = signature;
+            const active = panel.contains(doc.activeElement) ? doc.activeElement : null;
+            const activeRow = active && active.closest('.ytbtw-manager-row');
+            const activeGroup = activeRow && activeRow.dataset.group;
+            const activeControl = activeRow ? [...activeRow.children].indexOf(active) : -1;
+            const typed = panel.querySelector('.ytbtw-manager-create input');
+            const draft = typed ? typed.value : '';
             panel.textContent = '';
             const head = doc.createElement('div');
             head.className = 'ytbtw-manager-head';
@@ -1450,6 +1517,7 @@
             name.type = 'text';
             name.maxLength = 60;
             name.placeholder = 'New group name';
+            name.value = draft;
             name.setAttribute('aria-label', 'New group name');
             const add = makeButton('', 'Add', 'Create group');
             add.type = 'submit';
@@ -1458,6 +1526,7 @@
                 e.preventDefault();
                 const clean = name.value.trim();
                 if (!clean || sidebarModel.groups.length >= MAX_GROUPS) return;
+                name.value = '';
                 sidebarModel.groups.push({ id: safeGroupId(clean, sidebarModel.groups.length,
                     new Set(sidebarModel.groups.map(group => group.id))), name: clean.slice(0, 60),
                     collapsed: false, members: managerLogin ? [managerLogin] : [] });
@@ -1470,6 +1539,7 @@
             sidebarModel.groups.forEach((group, index) => {
                 const row = doc.createElement('div');
                 row.className = 'ytbtw-manager-row';
+                row.dataset.group = group.id;
                 if (managerLogin) {
                     const check = doc.createElement('input');
                     check.type = 'checkbox';
@@ -1556,7 +1626,14 @@
                 const reader = new win.FileReader();
                 reader.onload = () => {
                     try {
-                        sidebarModel = normalizeSidebar(JSON.parse(String(reader.result || '{}')));
+                        // Our own export or the add-on's full backup. An import replaces everything, so a file without groups must not.
+                        const parsed = JSON.parse(String(reader.result || '{}'));
+                        const next = normalizeSidebar(parsed && parsed.twitchSidebar || parsed);
+                        if (!next.favourites.length && !next.groups.length) {
+                            toast('No sidebar groups in that file. Nothing was changed', '');
+                            return;
+                        }
+                        sidebarModel = next;
                         saveSidebar('Imported Twitch sidebar groups');
                         toast('Sidebar groups imported', '');
                     } catch (e) { toast('Invalid sidebar JSON', ''); }
@@ -1565,10 +1642,19 @@
             });
             io.append(exportButton, importButton, file);
             panel.appendChild(io);
+            if (active) {
+                const row = [...list.children].find(node => node.dataset.group === activeGroup);
+                const again = row && row.children[activeControl];
+                (again && !again.disabled ? again : name).focus();
+            }
         }
 
+        // The shell, not the chat inside it: for the next channel Twitch takes the
+        // old .stream-chat out of the shell and puts a new one in. If it finds the
+        // old one gone, it gives up and shows no chat at all until a reload.
         function chatCandidate() {
             const selectors = [
+                '.channel-root__right-column .chat-shell',
                 '.channel-root__right-column .stream-chat',
                 '.channel-root__right-column [data-test-selector="chat-room-component-layout"]',
                 '.channel-root__right-column'
@@ -1694,7 +1780,7 @@
             const cards = collectMutationElements(records, '.side-nav-card', 250);
             if (cards.size || mutationsRemoveSidebarCards(records)) {
                 ensureSidebarToolbar();
-                for (const card of cards) decorateSidebarCard(card);
+                for (const card of new Set([...cards].map(outerCard))) decorateSidebarCard(card);
                 applySidebarView();
             }
             // Player/chat shells are few; these idempotent checks avoid rescanning
@@ -1796,7 +1882,7 @@
             const video = playerVideo();
             if (!video) return;
             const target = seekTarget(video.currentTime, event.key === 'ArrowLeft' ? -1 : 1,
-                playerOptions.seekStep, video.seekable, video.duration);
+                playerOptions.seekStep, isLivePage(video) ? video.buffered : video.seekable, video.duration);
             if (!Number.isFinite(target)) return;
             try {
                 video.currentTime = target;

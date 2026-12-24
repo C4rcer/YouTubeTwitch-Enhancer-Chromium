@@ -28,7 +28,7 @@
         cbuBtn: $('cbu-btn'),
         cbuList: $('cbu-list'),
         filterInput: $('filter-input'),
-listSort: $('list-sort'),
+        listSort: $('list-sort'),
         rmSelectedBtn: $('rm-selected-btn'),
         chCount: $('ch-count'),
         catCount: $('cat-count'),
@@ -90,9 +90,7 @@ listSort: $('list-sort'),
     ];
 
     function status(msg, isErr) {
-        els.status.textContent = msg;
-        els.status.classList.toggle('err', !!isErr);
-        if (msg) setTimeout(() => { els.status.textContent = ''; els.status.classList.remove('err'); }, 4000);
+        YTB.say(els.status, msg, isErr, 6000);
     }
 
     function snapshotKeys(keys) {
@@ -101,7 +99,9 @@ listSort: $('list-sort'),
         return output;
     }
 
-    async function commit(recent) {
+    // Saves and redraws, then says `message`. When the browser refuses the
+    // write, the page goes back to what is stored and says that instead.
+    async function commit(message, recent) {
         if (recent && window.YTBFeatures && data.settings.recentActionsEnabled !== false) {
             data.recentActions = window.YTBFeatures.addRecentAction(data.recentActions, {
                 id: 'action-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7),
@@ -109,8 +109,17 @@ listSort: $('list-sort'),
                 after: snapshotKeys(recent.keys), expiresAt: Date.now() + 7 * 86400000
             });
         }
-        data = await YTB.save(data);
+        try {
+            data = await YTB.save(data);
+        } catch (e) {
+            data = await YTB.load().catch(() => data);
+            render();
+            status('Could not save: ' + String(e && e.message || e), true);
+            return false;
+        }
         render();
+        if (message) status(message);
+        return true;
     }
 
     function sortEntries(items, labelOf, addedAtOf) {
@@ -136,6 +145,7 @@ listSort: $('list-sort'),
         const pages = Math.ceil(total / PAGE_SIZE);
         const nav = document.createElement('div');
         nav.className = 'list-item row spread';
+        nav.dataset.key = 'pager';
         nav.setAttribute('role', 'navigation');
         nav.setAttribute('aria-label', kind + ' pages');
         const previous = document.createElement('button');
@@ -150,6 +160,17 @@ listSort: $('list-sort'),
         next.addEventListener('click', () => { listPages[kind]++; rerender(); });
         nav.append(previous, label, next);
         container.appendChild(nav);
+    }
+
+    // A list is drawn again only when its own entries changed. The volume of
+    // a YouTube tab is saved in the same record, and must not cost the ticks,
+    // the scroll position or the keyboard focus in here.
+    const drawn = new Map();
+    function draw(list, source, build) {
+        const now = JSON.stringify(source);
+        if (drawn.get(list) === now) return;
+        drawn.set(list, now);
+        YTB.keepPlace(list, build, els.filterInput);
     }
 
     /* ---- rendering ---- */
@@ -181,9 +202,9 @@ listSort: $('list-sort'),
         els.altshade.checked = !!data.settings.twAltShading;
         els.showdeleted.checked = !!data.settings.twShowDeleted;
         els.tabcomplete.checked = !!data.settings.twTabComplete;
-        els.lineLimit.value = data.settings.twChatLineLimit;
-        els.batchMs.value = data.settings.twChatBatchMs;
-        els.smoothMs.value = data.settings.twSmoothScrollMs;
+        YTB.showValue(els.lineLimit, data.settings.twChatLineLimit);
+        YTB.showValue(els.batchMs, data.settings.twChatBatchMs);
+        YTB.showValue(els.smoothMs, data.settings.twSmoothScrollMs);
         renderSliderLabels();
     }
 
@@ -198,12 +219,12 @@ listSort: $('list-sort'),
         return !filterText || text.toLowerCase().includes(filterText);
     }
 
-    function selCheckbox(ref, kind) {
+    function selCheckbox(ref, kind, name) {
         const cb = document.createElement('input');
         cb.type = 'checkbox';
         cb.className = 'sel';
         cb.title = 'Select for bulk removal';
-        cb.setAttribute('aria-label', 'Select ' + kind + ' for bulk removal');
+        cb.setAttribute('aria-label', 'Select ' + kind + ' ' + name + ' for bulk removal');
         cb._ref = ref;
         cb._kind = kind;
         return cb;
@@ -218,173 +239,176 @@ listSort: $('list-sort'),
 
     function renderChannels() {
         els.chCount.textContent = data.twitchBlockedChannels.length;
-        els.channelList.textContent = '';
-        const filtered = sortEntries(data.twitchBlockedChannels.filter(c => {
-            const hay = [YTB.twitchChannelLabel(c), c.login].filter(Boolean).join(' ');
-            return matchesFilter(hay);
-        }), YTB.twitchChannelLabel, c => c.addedAt);
-        for (const c of pageEntries(filtered, 'channels')) {
-            const item = document.createElement('div');
-            item.className = 'list-item';
-            item.appendChild(selCheckbox(c, 'channel'));
+        draw(els.channelList, [data.twitchBlockedChannels, filterText, els.listSort.value, listPages.channels], () => {
+            els.channelList.textContent = '';
+            const filtered = sortEntries(data.twitchBlockedChannels.filter(c => {
+                const hay = [YTB.twitchChannelLabel(c), c.login].filter(Boolean).join(' ');
+                return matchesFilter(hay);
+            }), YTB.twitchChannelLabel, c => c.addedAt);
+            for (const c of pageEntries(filtered, 'channels')) {
+                const item = document.createElement('div');
+                item.className = 'list-item';
+                item.dataset.key = c.login + '|' + c.name;
+                item.appendChild(selCheckbox(c, 'channel', YTB.twitchChannelLabel(c)));
 
-            const grow = document.createElement('div');
-            grow.className = 'grow';
-            const label = document.createElement('a');
-            label.className = 'label';
-            label.href = YTB.twitchChannelUrl(c);
-            label.target = '_blank';
-            label.rel = 'noopener';
-            label.textContent = YTB.twitchChannelLabel(c);
-            const meta = document.createElement('div');
-            meta.className = 'meta';
-            meta.textContent = c.login ? 'twitch.tv/' + c.login : 'matched by name';
-            grow.appendChild(label);
-            grow.appendChild(meta);
+                const grow = document.createElement('div');
+                grow.className = 'grow';
+                const label = document.createElement('a');
+                label.className = 'label';
+                label.href = YTB.twitchChannelUrl(c);
+                label.target = '_blank';
+                label.rel = 'noopener';
+                label.textContent = YTB.twitchChannelLabel(c);
+                const meta = document.createElement('div');
+                meta.className = 'meta';
+                meta.textContent = c.login ? 'twitch.tv/' + c.login : 'matched by name';
+                grow.appendChild(label);
+                grow.appendChild(meta);
 
-            const rm = document.createElement('button');
-            rm.className = 'icon danger';
-            rm.title = 'Remove';
-            rm.setAttribute('aria-label', 'Remove blocked Twitch channel');
-            rm.textContent = '✕';
-            rm.addEventListener('click', () => removeChannel(c));
+                const rm = document.createElement('button');
+                rm.className = 'icon danger';
+                rm.title = 'Remove';
+                rm.setAttribute('aria-label', 'Remove blocked Twitch channel ' + YTB.twitchChannelLabel(c));
+                rm.textContent = '✕';
+                rm.addEventListener('click', () => removeChannel(c));
 
-            item.appendChild(grow);
-            item.appendChild(rm);
-            els.channelList.appendChild(item);
-        }
-        if (!filtered.length) {
-            els.channelList.appendChild(emptyRow(
-                data.twitchBlockedChannels.length ? 'No matches for the search.' : 'No channels blocked yet.'
-            ));
-        } else {
-            appendPager(els.channelList, 'channels', filtered.length, renderChannels);
-        }
+                item.appendChild(grow);
+                item.appendChild(rm);
+                els.channelList.appendChild(item);
+            }
+            if (!filtered.length) {
+                els.channelList.appendChild(emptyRow(
+                    data.twitchBlockedChannels.length ? 'No matches for the search.' : 'No channels blocked yet.'
+                ));
+            } else {
+                appendPager(els.channelList, 'channels', filtered.length, renderChannels);
+            }
+        });
     }
+
     function renderCategories() {
         els.catCount.textContent = data.twitchBlockedCategories.length;
-        els.categoryList.textContent = '';
-        const filtered = sortEntries(data.twitchBlockedCategories.filter(c => {
-            const hay = [YTB.twitchCategoryLabel(c), c.slug].filter(Boolean).join(' ');
-            return matchesFilter(hay);
-        }), YTB.twitchCategoryLabel, c => c.addedAt);
-        for (const c of pageEntries(filtered, 'categories')) {
-            const item = document.createElement('div');
-            item.className = 'list-item';
-            item.appendChild(selCheckbox(c, 'category'));
+        draw(els.categoryList, [data.twitchBlockedCategories, filterText, els.listSort.value, listPages.categories], () => {
+            els.categoryList.textContent = '';
+            const filtered = sortEntries(data.twitchBlockedCategories.filter(c => {
+                const hay = [YTB.twitchCategoryLabel(c), c.slug].filter(Boolean).join(' ');
+                return matchesFilter(hay);
+            }), YTB.twitchCategoryLabel, c => c.addedAt);
+            for (const c of pageEntries(filtered, 'categories')) {
+                const item = document.createElement('div');
+                item.className = 'list-item';
+                item.dataset.key = c.slug + '|' + c.name;
+                item.appendChild(selCheckbox(c, 'category', YTB.twitchCategoryLabel(c)));
 
-            const grow = document.createElement('div');
-            grow.className = 'grow';
-            const label = document.createElement('a');
-            label.className = 'label';
-            label.href = YTB.twitchCategoryUrl(c);
-            label.target = '_blank';
-            label.rel = 'noopener';
-            label.textContent = YTB.twitchCategoryLabel(c);
-            const meta = document.createElement('div');
-            meta.className = 'meta';
-            meta.textContent = c.slug || '';
-            grow.appendChild(label);
-            grow.appendChild(meta);
+                const grow = document.createElement('div');
+                grow.className = 'grow';
+                const label = document.createElement('a');
+                label.className = 'label';
+                label.href = YTB.twitchCategoryUrl(c);
+                label.target = '_blank';
+                label.rel = 'noopener';
+                label.textContent = YTB.twitchCategoryLabel(c);
+                const meta = document.createElement('div');
+                meta.className = 'meta';
+                meta.textContent = c.slug || '';
+                grow.appendChild(label);
+                grow.appendChild(meta);
 
-            const rm = document.createElement('button');
-            rm.className = 'icon danger';
-            rm.title = 'Remove';
-            rm.setAttribute('aria-label', 'Remove blocked Twitch category');
-            rm.textContent = '✕';
-            rm.addEventListener('click', () => removeCategory(c));
+                const rm = document.createElement('button');
+                rm.className = 'icon danger';
+                rm.title = 'Remove';
+                rm.setAttribute('aria-label', 'Remove blocked Twitch category ' + YTB.twitchCategoryLabel(c));
+                rm.textContent = '✕';
+                rm.addEventListener('click', () => removeCategory(c));
 
-            item.appendChild(grow);
-            item.appendChild(rm);
-            els.categoryList.appendChild(item);
-        }
-        if (!filtered.length) {
-            els.categoryList.appendChild(emptyRow(
-                data.twitchBlockedCategories.length ? 'No matches for the search.' : 'No categories blocked yet.'
-            ));
-        } else {
-            appendPager(els.categoryList, 'categories', filtered.length, renderCategories);
-        }
+                item.appendChild(grow);
+                item.appendChild(rm);
+                els.categoryList.appendChild(item);
+            }
+            if (!filtered.length) {
+                els.categoryList.appendChild(emptyRow(
+                    data.twitchBlockedCategories.length ? 'No matches for the search.' : 'No categories blocked yet.'
+                ));
+            } else {
+                appendPager(els.categoryList, 'categories', filtered.length, renderCategories);
+            }
+        });
     }
+
     function renderChips(cfg) {
         const list = els[cfg.list];
-        list.textContent = '';
         const arr = data[cfg.field];
-        if (!arr.length) {
-            list.appendChild(emptyRow(cfg.empty));
-            return;
-        }
-        for (const k of arr) {
-            const chip = document.createElement('span');
-            chip.className = 'chip';
-            const txt = document.createElement('span');
-            txt.textContent = k;
-            const rm = document.createElement('button');
-            rm.title = 'Remove ' + cfg.what;
-            rm.setAttribute('aria-label', rm.title);
-            rm.textContent = '✕';
-            rm.addEventListener('click', () => removeChip(cfg, k));
-            chip.appendChild(txt);
-            chip.appendChild(rm);
-            list.appendChild(chip);
-        }
+        draw(list, arr, () => {
+            list.textContent = '';
+            if (!arr.length) {
+                list.appendChild(emptyRow(cfg.empty));
+                return;
+            }
+            for (const k of arr) {
+                const chip = document.createElement('span');
+                chip.className = 'chip';
+                chip.dataset.key = k;
+                const txt = document.createElement('span');
+                txt.textContent = k;
+                const rm = document.createElement('button');
+                rm.title = 'Remove ' + cfg.what;
+                rm.setAttribute('aria-label', 'Remove ' + cfg.what + ' ' + k);
+                rm.textContent = '✕';
+                rm.addEventListener('click', () => removeChip(cfg, k));
+                chip.appendChild(txt);
+                chip.appendChild(rm);
+                list.appendChild(chip);
+            }
+        });
     }
 
     /* ---- actions ---- */
     async function addChannel() {
         const info = YTB.parseTwitchChannelInput(els.chInput.value);
         if (!info) { status('Enter a Twitch channel name or URL.', true); return; }
-        if (YTB.addTwitchChannel(data, info)) {
-            await commit();
-            status('Blocked ' + YTB.twitchChannelLabel(info));
-            els.chInput.value = '';
-        } else {
-            status('Already in the block list.', true);
-        }
+        if (!YTB.addTwitchChannel(data, info)) { status('Already in the block list.', true); return; }
+        if (await commit('Blocked ' + YTB.twitchChannelLabel(info))) els.chInput.value = '';
     }
 
     async function addCategory() {
         const info = YTB.parseTwitchCategoryInput(els.catInput.value);
         if (!info) { status('Enter a category name or its /directory/category/ URL.', true); return; }
-        if (YTB.addTwitchCategory(data, info)) {
-            await commit();
-            status('Blocked category ' + YTB.twitchCategoryLabel(info));
-            els.catInput.value = '';
-        } else {
-            status('Already in the block list.', true);
-        }
+        if (!YTB.addTwitchCategory(data, info)) { status('Already in the block list.', true); return; }
+        if (await commit('Blocked category ' + YTB.twitchCategoryLabel(info))) els.catInput.value = '';
     }
 
     async function addChip(cfg) {
-        const k = (els[cfg.input].value || '').trim();
+        const input = els[cfg.input];
+        const k = input.value.trim();
         if (!k) { status('Enter a ' + cfg.what + '.', true); return; }
+        if (k.length > YTB.MAX_KEYWORD) {
+            status('Too long: ' + k.length + ' characters. ' + YTB.MAX_KEYWORD + ' is the limit.', true);
+            return;
+        }
         if (data[cfg.field].includes(k)) { status('Already in the list.', true); return; }
         data[cfg.field].push(k);
-        await commit();
-        status('Added ' + cfg.what + ' "' + k + '".');
-        els[cfg.input].value = '';
+        if (await commit('Added ' + cfg.what + ' "' + k + '".')) input.value = '';
     }
 
     async function removeChip(cfg, k) {
         const keys = [cfg.field];
         const before = snapshotKeys(keys);
         data[cfg.field] = data[cfg.field].filter(x => x !== k);
-        await commit({ label: 'Removed a Twitch ' + cfg.what, keys, before });
-        status('Removed ' + cfg.what + ' "' + k + '".');
+        await commit('Removed ' + cfg.what + ' "' + k + '".', { label: 'Removed a Twitch ' + cfg.what, keys, before });
     }
 
     async function removeChannel(c) {
         const before = snapshotKeys(['twitchBlockedChannels']);
         data.twitchBlockedChannels = data.twitchBlockedChannels.filter(x => !YTB.sameTwitchChannel(x, c));
-        await commit({ label: 'Removed a blocked Twitch channel', keys: ['twitchBlockedChannels'], before });
-        status('Removed ' + YTB.twitchChannelLabel(c) + ' (reload Twitch to see their streams again).');
+        await commit('Removed ' + YTB.twitchChannelLabel(c) + ' (reload Twitch to see their streams again).',
+            { label: 'Removed a blocked Twitch channel', keys: ['twitchBlockedChannels'], before });
     }
 
     async function removeCategory(c) {
         const before = snapshotKeys(['twitchBlockedCategories']);
         data.twitchBlockedCategories = data.twitchBlockedCategories.filter(x => !YTB.sameTwitchCategory(x, c));
-        await commit({ label: 'Removed a blocked Twitch category', keys: ['twitchBlockedCategories'], before });
-        status('Removed category ' + YTB.twitchCategoryLabel(c) + '.');
+        await commit('Removed category ' + YTB.twitchCategoryLabel(c) + '.',
+            { label: 'Removed a blocked Twitch category', keys: ['twitchBlockedCategories'], before });
     }
 
     async function removeSelected() {
@@ -392,12 +416,14 @@ listSort: $('list-sort'),
         if (!boxes.length) { status('Tick some entries first.', true); return; }
         const keys = ['twitchBlockedChannels', 'twitchBlockedCategories'];
         const before = snapshotKeys(keys);
-        const channels = new Set(), categories = new Set();
-        boxes.forEach(cb => (cb._kind === 'channel' ? channels : categories).add(cb._ref));
-        data.twitchBlockedChannels = data.twitchBlockedChannels.filter(c => !channels.has(c));
-        data.twitchBlockedCategories = data.twitchBlockedCategories.filter(c => !categories.has(c));
-        await commit({ label: 'Removed selected Twitch list entries', keys, before });
-        status('Removed ' + channels.size + ' channels and ' + categories.size + ' categories.');
+        const channels = [], categories = [];
+        boxes.forEach(cb => (cb._kind === 'channel' ? channels : categories).push(cb._ref));
+        // The rows can be older than `data`, which is a new copy after every
+        // save: compare the entries, not the objects.
+        data.twitchBlockedChannels = data.twitchBlockedChannels.filter(c => !channels.some(x => YTB.sameTwitchChannel(x, c)));
+        data.twitchBlockedCategories = data.twitchBlockedCategories.filter(c => !categories.some(x => YTB.sameTwitchCategory(x, c)));
+        await commit('Removed ' + channels.length + ' channels and ' + categories.length + ' categories.',
+            { label: 'Removed selected Twitch list entries', keys, before });
     }
 
     async function saveSettings() {
@@ -428,6 +454,7 @@ listSort: $('list-sort'),
         data.settings.twChatLineLimit = YTB.clampInt(els.lineLimit.value, 0, 1000, 0);
         data.settings.twChatBatchMs = YTB.clampInt(els.batchMs.value, 0, 2000, 0);
         data.settings.twSmoothScrollMs = YTB.clampInt(els.smoothMs.value, 0, 1000, 0);
+        [els.lineLimit, els.batchMs, els.smoothMs].forEach(slider => { slider._shown = null; });
         await commit();
     }
 
@@ -441,16 +468,20 @@ listSort: $('list-sort'),
     function doImport(file) {
         const reader = new FileReader();
         reader.onload = async () => {
+            const keys = Object.keys(data).filter(key => key !== 'recentActions');
+            const before = snapshotKeys(keys);
+            let res;
             try {
                 const obj = JSON.parse(reader.result);
                 if (!YTB.isValidPayload(obj)) throw new Error('bad');
-                const res = YTB.mergeImport(data, obj);
-                data = await YTB.save(res.data);
-                render();
-                status('Imported +' + res.addedChannels + ' channels/categories, +' + res.addedKeywords + ' keywords.');
+                res = YTB.mergeImport(data, obj);
             } catch (e) {
-                status('Could not read that file — is it a valid export?', true);
+                status('Could not read that file. Is it a valid export?', true);
+                return;
             }
+            data = res.data;
+            await commit('Imported +' + res.addedChannels + ' channels/categories, +' + res.addedKeywords + ' keywords.',
+                { label: 'Imported ' + file.name, keys, before });
         };
         reader.readAsText(file);
     }
@@ -475,8 +506,7 @@ listSort: $('list-sort'),
         data.twitchHighlightKeywords = [];
         data.twitchChatBlockKeywords = [];
         data.twitchChatBlockUsers = [];
-        await commit({ label: 'Cleared Twitch block lists', keys, before });
-        status('Cleared the Twitch block lists.');
+        await commit('Cleared the Twitch block lists.', { label: 'Cleared Twitch block lists', keys, before });
     }
 
     function wire() {

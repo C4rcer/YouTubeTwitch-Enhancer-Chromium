@@ -29,6 +29,13 @@
     // 25 passes 120 ms apart (3 s) cover the ~150 ms YouTube takes with room to spare.
     const LIVE_WAIT_LIMIT = 25;
     let liveWaits = 0;
+    // What the profile was last applied to, and what the main player loaded
+    // since. An ad break loads the same video again, and a page opened under
+    // the miniplayer loads nothing: neither may undo a choice made by hand.
+    let appliedTo = '';                     // profile id | video id
+    let mediaLoaded = false, adSince = false, mediaAt = 0;
+    let videoRate = { key: '', rate: 0 };   // the speed last chosen on a video
+    let rateTimer = null;
 
     document.dispatchEvent(new CustomEvent(TAKEOVER_EVENT, { detail: INSTANCE_ID }));
 
@@ -37,8 +44,12 @@
     }
     document.addEventListener(TAKEOVER_EVENT, onTakeover);
 
+    // YouTube's hover previews are players of their own: never the one meant.
+    const PREVIEWS = 'ytd-video-preview, #inline-preview-player';
+
     function playerVideo() {
-        const videos = [...document.querySelectorAll('video')];
+        const videos = [...document.querySelectorAll('video')]
+            .filter(video => SITE !== 'youtube' || !video.closest(PREVIEWS));
         return videos.find(video => video.readyState > 0 && video.getBoundingClientRect().width > 100) ||
             videos.find(video => video.readyState > 0) || videos[0] || null;
     }
@@ -50,31 +61,31 @@
             (video && video.parentElement) || video;
     }
 
-    function channelKey() {
+    // The channel of what plays, under every key a rule can have for it.
+    function channelKeys() {
         if (SITE === 'twitch') {
             const part = location.pathname.split('/').filter(Boolean)[0] || '';
             if (/^(?:videos|directory|search|settings|downloads|subscriptions|inventory|drops|clip|clips)$/i.test(part)) {
                 const link = document.querySelector('a[data-a-target="stream-title"], a[href^="/"][data-test-selector*="channel"]');
-                return link ? (link.getAttribute('href') || '').split('/').filter(Boolean)[0].toLowerCase() : '';
+                return link ? [(link.getAttribute('href') || '').split('/').filter(Boolean)[0].toLowerCase()] : [];
             }
-            return /^[a-z0-9_]{2,25}$/i.test(part) ? part.toLowerCase() : '';
+            return /^[a-z0-9_]{2,25}$/i.test(part) ? [part.toLowerCase()] : [];
         }
-        const owner = document.querySelector(
+        const known = YTBFeatures.playerOwner(YTBFeatures.watchPageVideo(location));
+        const owner = known ? null : document.querySelector(
             'ytd-watch-metadata ytd-channel-name a[href], #owner ytd-channel-name a[href], ' +
             'ytm-slim-owner-renderer a[href*="/@"], ytm-slim-owner-renderer a[href*="/channel/"]'
         );
-        if (!owner) return '';
-        const href = owner.getAttribute('href') || '';
-        const id = href.match(/\/channel\/(UC[\w-]+)/);
-        const handle = href.match(/\/@([\w.-]+)/);
-        return id ? 'id:' + id[1].toLowerCase() :
-            handle ? 'handle:' + handle[1].toLowerCase() : '';
+        const href = owner && owner.getAttribute('href') || '';
+        const id = known ? known.channelId : (href.match(/\/channel\/(UC[\w-]+)/) || [])[1];
+        const handle = known ? known.handle : YTBFeatures.handleFrom(href);
+        return [id && 'id:' + id, handle && 'handle:' + handle].filter(Boolean);
     }
 
     function mediaSignature(video) {
         if (!video) return '';
         const pageId = SITE === 'youtube'
-            ? new URLSearchParams(location.search).get('v') || location.pathname
+            ? YTBFeatures.watchPageVideo(location) || location.pathname
             : location.pathname;
         return SITE + '|' + pageId + '|' + (video.currentSrc || video.src || '');
     }
@@ -129,8 +140,7 @@
         if (!player) return false;
         const data = youTubePlayerLiveData(player);
         if (data) {
-            const vid = location.pathname === '/watch'
-                ? new URLSearchParams(location.search).get('v') : '';
+            const vid = YTBFeatures.watchPageVideo(location);
             if (vid && data.videoId && data.videoId !== vid) return null;
             return data.isLive;
         }
@@ -213,7 +223,12 @@
     // what its slider shows). The element's volume differs from it because
     // loudness normalization plays a loud master at 0.497 with the slider at
     // 100% (verified live 2026-11 on NU75uz0b8EU). Returns the new percent.
+    // An active boost takes the step instead (content.js and twitch.js): it
+    // holds the site's own volume at 100%, so a step down would snap back.
     function stepVolume(video, step) {
+        const request = { site: SITE, step, percent: null };
+        document.dispatchEvent(new CustomEvent('ytb-volume-step', { detail: request }));
+        if (request.percent !== null) return request.percent;
         if (SITE === 'youtube') {
             try {
                 const player = document.getElementById('movie_player');
@@ -306,12 +321,17 @@
         return '';
     }
 
+    function siteEnabled() {
+        return (SITE === 'youtube' ? settings.enabled : settings.twEnabled) !== false;
+    }
+
     function actionAllowed(action) {
+        if (!siteEnabled()) return false;
         if (action === 'speedDown' || action === 'speedUp' || action === 'speedReset') {
             const legacy = SITE === 'youtube' ? settings.ytSpeedHotkeys : settings.twSpeedHotkeys;
             return legacy !== false;
         }
-        return SITE === 'youtube' ? settings.enabled !== false : settings.twEnabled !== false;
+        return true;
     }
 
     function runAction(action) {
@@ -353,10 +373,16 @@
         case 'volumeUp':
             showOsd('Volume ' + stepVolume(video, action === 'volumeDown' ? -5 : 5) + '%');
             return true;
-        case 'mute':
-            video.muted = !video.muted;
-            showOsd(video.muted ? 'Muted' : 'Unmuted');
+        case 'mute': {
+            // YouTube's player keeps a state of its own: muted past it, its
+            // button and its own "m" are one press behind. Twitch's follows
+            // the element (both seen live 2026-12-24).
+            const muted = !video.muted;
+            if (SITE === 'youtube') clickFirst('#movie_player .ytp-mute-button');
+            if (video.muted !== muted) video.muted = muted;
+            showOsd(muted ? 'Muted' : 'Unmuted');
             return true;
+        }
         case 'screenshot':
             if (SITE === 'youtube' && clickFirst('.ytb-shot-btn')) return true;
             if (SITE === 'twitch' && clickFirst(
@@ -380,12 +406,8 @@
             showOsd(action === 'previousChapter' ? 'Previous chapter' : 'Next chapter');
             return true;
         case 'liveEdge':
-            if (SITE !== 'twitch') return false;
-            if (video.seekable && video.seekable.length) {
-                video.currentTime = video.seekable.end(video.seekable.length - 1);
-                showOsd('Live edge');
-                return true;
-            }
+            // twitch-experience.js knows where a live stream's downloaded data ends.
+            if (SITE !== 'twitch' || !isLiveTwitch()) return false;
             document.dispatchEvent(new CustomEvent('ytbtw-experience-action', {
                 detail: { action }
             }));
@@ -422,13 +444,40 @@
         event.stopImmediatePropagation();
     }
 
+    // One action per wheel notch. A touchpad, and every wheel in Chromium,
+    // reports pixels in many small events: those add up to a notch.
+    // (Same rule as wheelSteps() in content.js and twitch.js.)
+    let wheelSum = 0, wheelSumAt = 0;
+    function wheelNotch(event, mode) {
+        if (mode === 2) return true;
+        const now = Date.now();
+        if ((mode !== 1 && now - wheelSumAt > 400) || (wheelSum < 0) !== (event.deltaY < 0)) wheelSum = 0;
+        wheelSumAt = now;
+        wheelSum += event.deltaY;
+        const lines = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || '') ? 1 : 3;
+        if (Math.abs(wheelSum) < (mode === 1 ? lines : 50)) return false;
+        wheelSum = 0;
+        return true;
+    }
+
+    // Menus and panels inside the player scroll by themselves.
+    const WHEEL_PANELS = '.ytp-popup, .ytp-settings-menu, #ytb-sb-panel, #ytbtw-chat-overlay, ' +
+        '[data-a-target="player-settings-menu"], [role="dialog"], [role="menu"]';
+
     function onWheel(event) {
-        if (retired || !event.deltaY) return;
+        if (retired || event.ctrlKey) return;      // Ctrl+wheel and a pinch zoom the page
+        // Before any delta: Firefox answers in lines only to a page that asks
+        // for the mode first, and then does so for every later listener too.
+        const mode = event.deltaMode;
+        if (!event.deltaY) return;
         // Resolve the shortcut first: finding the player measures layout.
         const action = actionFor('wheel', event.deltaY < 0 ? 'WheelUp' : 'WheelDown');
-        if (!action) return;
+        if (!action || !actionAllowed(action)) return;
         const root = playerRoot(playerVideo());
-        if (!root || !root.contains(event.target) || !runAction(action)) return;
+        if (!root || !root.contains(event.target)) return;
+        const panel = event.target.closest(WHEEL_PANELS);
+        if (panel && root.contains(panel)) return;
+        if (wheelNotch(event, mode) && !runAction(action)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
     }
@@ -442,7 +491,7 @@
 
     function wheelShortcutsConfigured() {
         const siteBindings = featureData.inputBindings[SITE];
-        return !!(siteBindings && siteBindings.enabled &&
+        return !!(siteEnabled() && siteBindings && siteBindings.enabled &&
             Object.values(siteBindings.wheel || {}).some(Boolean));
     }
 
@@ -511,7 +560,7 @@
     }
 
     function applyProfile(force) {
-        if (retired) return;
+        if (retired || !siteEnabled()) return;
         // Runs on new media, navigation and binding edits: when the player
         // or its shortcuts can have changed.
         ensureWheelListener();
@@ -519,7 +568,7 @@
         if (!video || video.readyState < 1) return;
         const signature = mediaSignature(video);
         if (!force && signature && signature === currentMediaSignature) return;
-        const selection = YTBFeatures.selectPlaybackProfile(rawData, SITE, channelKey());
+        const selection = YTBFeatures.selectPlaybackProfile(rawData, SITE, channelKeys());
         if (!selection || !selection.profile) return;
         const live = liveStreamState();
         if (live === null && liveWaits < LIVE_WAIT_LIMIT) {
@@ -530,21 +579,41 @@
         }
         liveWaits = 0;
         currentMediaSignature = signature;
-        profileApplying = true;
         const profile = selection.profile;
+        let afterAd = false;
+        if (SITE === 'youtube') {
+            if (adShowing()) {              // the video's own media follows the ad
+                adSince = true;
+                scheduleProfile(force, 1000);
+                return;
+            }
+            const key = youTubeVideoKey();
+            const again = !!key && appliedTo === profile.id + '|' + key;
+            if (again && !mediaLoaded) return;
+            afterAd = again && adSince;
+            mediaLoaded = adSince = false;
+            appliedTo = profile.id + '|' + key;
+            if (!again) videoRate = { key: '', rate: 0 };       // chosen on an earlier visit to this video
+            if (afterAd && videoRate.key === key) {
+                if (live === false) video.playbackRate = videoRate.rate;
+                return;
+            }
+        }
+        profileApplying = true;
         // Still unknown after the wait: leave the speed alone rather than
         // risk speeding up a live stream.
         if (profile.speed !== null && live === false) {
             video.playbackRate = profile.speed;
         }
-        if (SITE === 'youtube') chooseYouTubeQuality(profile);
+        // After an ad only the speed is gone; the rest is as the user left it.
+        if (SITE === 'youtube') { if (!afterAd) chooseYouTubeQuality(profile); }
         else if (profile.quality === 'max') {
             try {
                 localStorage.setItem('video-quality-highest-available', 'true');
                 localStorage.setItem('s-qs-ts', String(Date.now()));
             } catch (error) { /* storage unavailable */ }
         }
-        if (profile.captions !== 'unchanged') {
+        if (profile.captions !== 'unchanged' && !afterAd) {
             const captionButton = document.querySelector(SITE === 'youtube'
                 ? '.ytp-subtitles-button'
                 : 'button[data-a-target*="caption"], button[aria-label*="caption" i]');
@@ -553,7 +622,7 @@
                 if ((profile.captions === 'on') !== on) captionButton.click();
             }
         }
-        setTriState(profile, 'compressor',
+        if (!afterAd) setTriState(profile, 'compressor',
             SITE === 'youtube' ? '.ytb-comp-btn' : '.ytbtw-comp-btn');
         document.dispatchEvent(new CustomEvent('ytb-apply-playback-profile', {
             detail: {
@@ -567,34 +636,52 @@
         }));
         showProfileChip(selection, playerRoot(video));
         profileApplying = false;
-        updateDiagnostics(selection);
     }
 
-    function updateDiagnostics(selection) {
-        const next = {
-            extensionVersion: api.runtime && api.runtime.getManifest
-                ? api.runtime.getManifest().version : '',
-            site: SITE,
-            activeProfile: selection && selection.profile ? selection.profile.name : '',
-            capabilities: {
-                media: !!playerVideo(),
-                configurableInputs: true,
-                playbackProfiles: true
-            },
-            featureHealth: { playerControls: 'ok' },
-            integrations: {}
-        };
-        api.storage.local.set({ ytbDiagnostics: YTBFeatures.redactDiagnostics(next) }).catch(() => {});
-    }
-
-    function scheduleProfile(force) {
+    function scheduleProfile(force, delay) {
         clearTimeout(applyTimer);
-        applyTimer = setTimeout(() => applyProfile(!!force), 120);
+        applyTimer = setTimeout(() => applyProfile(!!force), delay || 120);
+    }
+
+    function adShowing() {
+        const player = document.getElementById('movie_player');
+        return !!(player && player.classList && player.classList.contains('ad-showing'));
+    }
+
+    // The video the player is on, which the miniplayer keeps while pages change.
+    function youTubeVideoKey() {
+        const player = document.getElementById('movie_player');
+        const data = player && youTubePlayerLiveData(player);
+        return data && data.videoId || YTBFeatures.watchPageVideo(location) || '';
+    }
+
+    // A speed change on the main player. Around a media load it is the
+    // browser's or YouTube's doing, not a choice: wait and see whether one follows.
+    function onRateChange(event) {
+        const main = document.getElementById('movie_player');
+        if (!main || !main.contains(event.target) || event.target.readyState < 1 ||
+            adShowing() || Date.now() - mediaAt < 1000) return;
+        const choice = { key: youTubeVideoKey(), rate: event.target.playbackRate };
+        const loadsBefore = mediaAt;
+        clearTimeout(rateTimer);
+        rateTimer = setTimeout(() => {
+            if (!retired && mediaAt === loadsBefore && !adShowing()) videoRate = choice;
+        }, 500);
     }
 
     function onMediaEvent(event) {
         if (profileApplying) return;
         if (event.type === 'loadedmetadata' || event.type === 'emptied') {
+            if (SITE === 'youtube') {
+                // Other players share the page: only the one being watched
+                // means a new video.
+                const main = document.getElementById('movie_player');
+                if (event.target.closest(PREVIEWS) || (main && !main.contains(event.target) &&
+                    !event.target.closest('#shorts-player'))) return;
+                if (adShowing()) adSince = true;
+            }
+            mediaLoaded = true;
+            mediaAt = Date.now();
             currentMediaSignature = '';
             scheduleProfile(true);
         }
@@ -617,10 +704,12 @@
             ? rawData.settings : {};
         featureData = YTBFeatures.normalizeFeatureData(rawData);
         ensureWheelListener();
-        const fields = profileFields(featureData);
+        // Switching the site back on applies the profile again.
+        const fields = siteEnabled() + profileFields(featureData);
         if (fields === profileFieldsSignature) return;
         profileFieldsSignature = fields;
         currentMediaSignature = '';
+        appliedTo = '';
         scheduleProfile(true);
     }
 
@@ -640,6 +729,7 @@
         retired = true;
         clearTimeout(applyTimer);
         clearTimeout(osdTimer);
+        clearTimeout(rateTimer);
         document.removeEventListener(TAKEOVER_EVENT, onTakeover);
         document.removeEventListener('keydown', onKeyDown, true);
         document.removeEventListener('pointerup', onPointerUp, true);
@@ -647,6 +737,7 @@
         wheelTarget = null;
         document.removeEventListener('loadedmetadata', onMediaEvent, true);
         document.removeEventListener('emptied', onMediaEvent, true);
+        document.removeEventListener('ratechange', onRateChange, true);
         document.removeEventListener('yt-navigate-finish', onNavigation);
         window.removeEventListener('popstate', onNavigation);
         api.storage.onChanged.removeListener(onStorageChanged);
@@ -658,6 +749,7 @@
     document.addEventListener('pointerup', onPointerUp, true);
     document.addEventListener('loadedmetadata', onMediaEvent, true);
     document.addEventListener('emptied', onMediaEvent, true);
+    if (SITE === 'youtube') document.addEventListener('ratechange', onRateChange, true);
     document.addEventListener('yt-navigate-finish', onNavigation);
     window.addEventListener('popstate', onNavigation);
     api.storage.onChanged.addListener(onStorageChanged);

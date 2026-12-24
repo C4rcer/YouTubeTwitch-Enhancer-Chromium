@@ -1,4 +1,6 @@
+/* --accent colours text and lines; --accent-fill carries white text. */
 :root {
+    --danger: var(--accent);
     color-scheme: dark;
     --bg: #0f0f0f;
     --panel: #181818;
@@ -10,6 +12,8 @@
     --accent-2: #62b6ff;
     --ok: #45c25a;
     --hover: #2c2c2c;
+    --accent-fill: #d63031;
+    --field-border: #707070;
 }
 
 :root[data-theme="dark"] {
@@ -24,6 +28,8 @@
     --accent-2: #62b6ff;
     --ok: #45c25a;
     --hover: #2c2c2c;
+    --accent-fill: #d63031;
+    --field-border: #707070;
 }
 
 :root[data-theme="light"] {
@@ -38,6 +44,8 @@
     --accent-2: #075ca8;
     --ok: #19752a;
     --hover: #e4e6e9;
+    --accent-fill: #c92525;
+    --field-border: #85898f;
 }
 
 @media (prefers-color-scheme: light) {
@@ -53,6 +61,8 @@
         --accent-2: #075ca8;
         --ok: #19752a;
         --hover: #e4e6e9;
+        --accent-fill: #c92525;
+        --field-border: #85898f;
     }
 }
 
@@ -98,7 +108,7 @@ a:hover { text-decoration: underline; }
 
 input[type="text"], input[type="number"] {
     background: var(--panel-2);
-    border: 1px solid var(--border);
+    border: 1px solid var(--field-border);
     color: var(--text);
     border-radius: 8px;
     padding: 8px 10px;
@@ -120,10 +130,10 @@ button {
     white-space: nowrap;
 }
 button:hover { background: var(--hover); }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-button.primary:hover { background: color-mix(in srgb, var(--accent) 82%, white); }
+button.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: #fff; }
+button.primary:hover { background: color-mix(in srgb, var(--accent-fill) 85%, black); }
 button.icon { padding: 6px 9px; line-height: 1; }
-button.danger { color: var(--accent); }
+button.danger { color: var(--danger); }
 
 label.toggle {
     display: flex;
@@ -135,6 +145,7 @@ label.toggle {
 label.toggle input { width: 16px; height: 16px; accent-color: var(--accent); }
 label.toggle .t-text { display: flex; flex-direction: column; }
 label.toggle .t-text small { color: var(--muted); font-size: 12px; }
+label.toggle .t-text > .network-badge { align-self: flex-start; margin: 2px 0; }
 
 .list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; }
 .list-item {
@@ -178,7 +189,7 @@ label.toggle .t-text small { color: var(--muted); font-size: 12px; }
     white-space: nowrap;
 }
 .kofi:hover {
-    background: var(--accent);
+    background: var(--accent-fill);
     color: #fff;
     text-decoration: none;
 }
@@ -226,7 +237,23 @@ label.toggle .t-text small { color: var(--muted); font-size: 12px; }
 
 .btn-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .status { font-size: 12px; color: var(--ok); min-height: 16px; margin-top: 8px; }
-.status.err { color: var(--accent); }
+.status.err { color: var(--danger); }
+/* A page's own messages, wherever it is scrolled to. An empty one stays in
+ * the page: screen readers only announce a change in what was there before. */
+.page-status {
+    position: fixed;
+    inset-inline: 12px;
+    bottom: 12px;
+    z-index: 30;
+    width: fit-content;
+    max-width: calc(100% - 24px);
+    margin: 0 auto;
+    padding: 8px 14px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--panel-2);
+}
+.page-status:empty { opacity: 0; pointer-events: none; }
 .hidden-input { display: none; }
 .muted { color: var(--muted); }
 .hidden { display: none !important; }
@@ -250,7 +277,7 @@ label.toggle .t-text small { color: var(--muted); font-size: 12px; }
     font-weight: 600;
 }
 .site-tab:hover { background: var(--hover); }
-.site-tab.active { background: var(--accent); color: #fff; }
+.site-tab.active { background: var(--accent-fill); color: #fff; }
 #tab-twitch.active { background: var(--twitch, #9147ff); }
 
 :focus-visible {

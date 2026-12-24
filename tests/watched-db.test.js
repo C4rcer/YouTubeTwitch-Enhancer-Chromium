@@ -829,3 +829,24 @@ test('a local clear supersedes a loader before its storage event lands', async (
     await clearing;
     assert.equal(harness.db.count(), 0);
 });
+
+test('two tabs that read different video counts for a channel agree on the newest and go quiet', async () => {
+    const backend = createSharedBackend();
+    const first = createDbOnBackend(backend);
+    const second = createDbOnBackend(backend);
+    await Promise.all([first.db.whenReady(), second.db.whenReady()]);
+    const channel = { handle: 'somebody', channelId: 'UC1', name: 'Somebody' };
+    const total = tab => tab.db.getChannelStats(channel).total;
+
+    first.db.setChannelTotal(channel, 8000);
+    await first.db.flush();
+    second.db.setChannelTotal(channel, 7990);       // some videos were deleted
+    await second.db.flush();
+    assert.deepEqual([total(first), total(second)], [7990, 7990]);
+
+    // Before, each tab kept insisting on the larger number.
+    const settled = JSON.stringify(backend.state.ytbWatchedChannels);
+    for (let i = 0; i < 5; i++) { await first.db.flush(); await second.db.flush(); }
+    assert.equal(JSON.stringify(backend.state.ytbWatchedChannels), settled);
+    assert.deepEqual([total(first), total(second)], [7990, 7990]);
+});

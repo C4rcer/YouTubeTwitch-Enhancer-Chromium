@@ -189,7 +189,7 @@ test('controller handles shared player actions and removes those listeners on re
     });
 
     emit('ytbtw-experience-action', { action: 'liveEdge' });
-    assert.equal(video.currentTime, 159.95);
+    assert.equal(video.currentTime, 158.5);
     assert.equal(playCount, 1);
     emit('ytb-apply-playback-profile', {
         site: 'twitch', volumeBoost: 1.5, quality: 'current'

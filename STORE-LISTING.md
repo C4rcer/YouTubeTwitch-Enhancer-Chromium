@@ -1,6 +1,6 @@
-# Chrome Web Store release sheet — 4.8.4
+# Chrome Web Store release sheet: 4.9.0
 
-This file contains the copy and dashboard answers for the Chromium 4.8.4
+This file contains the copy and dashboard answers for the Chromium 4.9.0
 upload (Chromium versions are now aligned with the Firefox extension; see
 CHANGELOG.md). Upload the ZIP produced by `build.ps1`; do not upload this file
 or the `store-assets` directory as part of the extension package.
@@ -11,7 +11,7 @@ affiliation generically instead. Keep it that way on re-submission.
 
 ## Package
 
-- File: `youtube-twitch-enhancer-chromium-4.8.4.zip`
+- File: `youtube-twitch-enhancer-chromium-4.9.0.zip`
 - Manifest: V3
 - Minimum Chrome version: 111
 - Category: Productivity
@@ -28,15 +28,18 @@ affiliation generically instead. Keep it that way on re-submission.
 Take control of YouTube and Twitch with one privacy-focused extension.
 
 Filter unwanted channels, categories, tags, stream titles, video titles, and
-comments. Remove Shorts, watched videos, paid or members-only tiles, promos,
-Mixes, playlists, shelves, chat, and other clutter using granular controls.
+comments. Remove Shorts, watched videos, paid or members-only tiles, live
+streams, videos that are too short or too long, promos, Mixes, playlists,
+shelves, chat, and other clutter using granular controls. A blocked channel's
+collaborations go too.
 
 Watched history is kept locally so videos stay hidden even when the site
 loses their progress. Mark videos watched from the right-click or three-dot
 menu, view per-channel Watched and Hidden counts, and export, import, or
 clear the watched database independently.
 
-Playback tools include maximum quality, speed controls and per-channel speed
+Playback tools include maximum quality, the original audio instead of a dub,
+speed controls and per-channel speed
 memory, volume boost, audio compression, screenshots, A-B looping, cinema
 mode, autoplay control, and idle-pause dismissal. Configurable keyboard,
 mouse-button, and scroll-wheel player actions plus named playback profiles
@@ -68,27 +71,23 @@ This is an independent extension. It is not affiliated with, endorsed by, or
 sponsored by any of the websites or third-party projects it works with. All
 product names are the property of their respective owners.
 
-## What's new in 4.8.4
+## What's new in 4.9.0
 
-- Configurable keyboard, mouse-button, and scroll-wheel player actions plus
-  named playback profiles with per-channel rules on both supported sites.
-- Transcript/chapter workspace and local subscription collections with
-  JSON/CSV transfer.
-- Stream sidebar favourites, collapsible groups and search, live-edge and
-  delay controls, bounded player recovery, and a theater/fullscreen chat
-  overlay.
-- Redesigned settings with search, Basic/Advanced views, themes, presets,
-  privacy summary, selective import, pre-reset backups, and undo.
-- Fixed the previous video's title persisting under the player after
-  end-screen or suggested-video navigation.
-- Fixed the per-channel "Watched N / total" counter crediting other channels'
-  videos and inheriting another channel's video total. Channel identity is now
-  taken from the address bar and the visible channel header only, so cached
-  pages left in the background can no longer contribute counts.
-- The video-total reader now understands abbreviated counts such as 3.2k and
-  1.2M across languages, so a stale total corrects itself on the next visit.
-- Localized paid, rental, and free badge labels are recognised across more
-  languages, and the transcript button is found by its translated label.
+- New, all off until you switch them on: hide collaborations with blocked
+  channels, hide live streams, upcoming videos, and videos shorter or longer
+  than a number of minutes, and keep the original audio instead of a dub.
+- Fixed: a saved volume boost only came on at the first click in the page.
+- Fixed: with a saved boost, clips lost their sound at the first click.
+- Fixed: videos a blocked channel made together with others still showed.
+- Fixed: folding the streaming site's sidebar hid every channel in it, and with
+  the chat overlay on, changing the channel left the page without a chat.
+- Fixed: the speed of one channel stayed on for the next channel's video, and a
+  speed set by hand was undone by ads.
+- Fixed: browser sync threw away the lists of the computer that synced second.
+  Lists changed in two places are now joined. Please update on all computers.
+- Settings pages: messages are visible in every view, and buttons and badges
+  are easier to read.
+- Much less work on open channel pages and with long lists.
 
 ## Single purpose
 
@@ -202,9 +201,8 @@ Other required/available graphics:
 1. Push the updated public `PRIVACY.md` before submitting so its URL resolves.
 2. Enable 2-Step Verification on the owning Google account.
 3. Open the existing item and choose **Upload new package**.
-4. Upload only `youtube-twitch-enhancer-chromium-4.8.0.zip` (built 2026-07-16
-   from this release; it replaced an older 2026-07-14 zip of the same name
-   that predated the version realignment).
+4. Upload only `youtube-twitch-enhancer-chromium-4.9.0.zip`, built with
+   `powershell -File build.ps1` from this release.
 5. Paste the updated description, What's new text, single purpose, permission
    justifications, remote-code answer, and data-use disclosures above.
 6. Upload no more than five screenshots.

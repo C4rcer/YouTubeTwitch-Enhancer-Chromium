@@ -6,6 +6,88 @@ shipped from this repo as "4.8.0" and "4.8.1"; they correspond to
 Firefox 4.7.1 and 4.7.2 and have been renumbered to match (nothing was
 ever published to the Chrome Web Store under the old numbers).
 
+## 4.9.0 - 2026-12-24
+
+### Added
+
+- **Hide collaborations with blocked channels** (YouTube settings page, off by default). A video that several channels made together belongs to the channel that uploaded it, and a blocked channel's own collaborations are always hidden. With this on, other channels' videos go too when a blocked channel takes part in them.
+- **Hide live streams, upcoming videos, and videos shorter or longer than a number of minutes** (YouTube settings page, all off by default). They leave Home, Subscriptions, search and the suggestions. Channel pages, playlists and your own lists stay complete. The badges are told apart by YouTube's own classes and by their numbers, not by words, so it works in every interface language.
+- **Keep the original audio** (YouTube settings page, off by default). YouTube starts some videos with a dub in your language. With this on, the add-on switches such a video to the language it was made in. An audio track you pick yourself stays.
+- The playback panel on Twitch has a checkbox for hiding the chat overlay while the mouse rests. The setting existed, but nothing could change it.
+
+### Fixed: sound
+
+- A saved volume boost, or the compressor, only came on at the first click or key press in the page. A video that started by itself, for example in a tab that was opened in the background, played quieter until then and jumped up at that click. Both are now on from the first moment, as soon as the browser lets the page make sound.
+- With a saved boost or the compressor on, Twitch clips lost their sound at the first click. A clip is a file from another site, and the browser gives add-ons nothing but silence for such files. Clips now keep their own sound, and the boost slider says that it is off there.
+- Muting the Twitch player, moving the volume in a second Twitch tab, or scrolling the page with the arrow keys erased the saved boost.
+- The compressor button shows what you hear: on a player whose sound cannot be used, such as a clip, it says off, and pressing it there no longer switches the compressor off everywhere.
+- A flick on a touchpad over the YouTube player went straight to 0% or to a 250% boost, and the player's menus could not be scrolled. Small scrolls now add up to steps. On the other hand a mouse wheel set to one or two lines a notch did nothing over the Twitch player.
+
+### Fixed: YouTube, what is hidden
+
+- Collaborations. Videos that a blocked channel made with others still showed when that channel is not a verified one. "Block channel" on such a video saved a channel by the name of "A and B". Now the uploader counts, read from YouTube's own data behind the tile, with the channel's ID.
+- On the phone site (m.youtube.com) the page never says whose video plays after the first tap on another one, and the add-on went on with the channel of the first video. So a blocked channel's video played, and the speed of a channel and the SponsorBlock whitelist went by the wrong channel. The player itself is asked now.
+- The black panel over a blocked channel's video is there half a second after a click instead of more than a second.
+- YouTube changed the head of its channel pages. "Watched N / total" was gone, watched videos were no longer credited to the channel, and "Block channel" on a channel's own videos found no channel.
+- The History page, and other pages with your own lists, lost their watched videos. Playlists and Mixes disappeared when their first video had been watched.
+- Keywords written as /word/g only hid every second match. Patterns longer than 200 characters were cut without a word and then matched nothing. Up to 2,000 characters work now, and a longer one is refused with a message.
+- A channel that only shares its display name with a blocked one is no longer hidden. A block made by handle or address now also reaches the sidebar and the end screen, where YouTube shows the name only. Handles with letters of other scripts were cut short and are read in full.
+- "Members only" is recognised in every interface language.
+- A stream opened at youtube.com/live/..., the address YouTube's Share button gives, or at a channel's own /live address was not taken for a video page. A blocked channel's stream played there, at the second one behind the black panel, and the boost, the speeds, SponsorBlock and the buttons in the player were missing for everyone.
+- "Block channel" and "Hide this video" no longer appear in menus that have nothing to do with a video.
+- A comment thread hidden by a keyword stayed hidden when YouTube used its place for another comment.
+
+### Fixed: YouTube, the player
+
+- A speed, caption or compressor setting changed by hand was undone by any other video on the page, and by every ad break.
+- The speed of one channel, or of a channel's playback profile, stayed on for the next channel's video, for a live stream, and after the add-on was switched off. "Remember speed per channel" can now also remember 1x when your default speed is another.
+- Ads. An ad that played to its end marked the video as watched, so a video you had only opened disappeared from the feeds. SponsorBlock and the A-B loop acted on the ad as if it were the video.
+- The "Mute / unmute" shortcut went past YouTube's player: its button still showed sound, and its own "m" key then needed two presses.
+- SponsorBlock. One slow lookup switched it off for every later video in the tab, and one that failed was remembered as "no segments" until the page was reloaded. "Unskip" was forgotten as soon as anything was saved. Lookups send five characters of the video's hash, as the service now asks for.
+- The dislike count of one video could stay on the next. DeArrow gave playlists the title and thumbnail of their first video. "Never pause me" did nothing in a background tab, which is where the prompt appears. "Auto max quality" overrode the quality of a playback profile.
+- Transcript workspace. It did not open YouTube's transcript on today's page, and closed itself instead. It now does, loads the next video's words by itself while it is open, never shows the words of the video before, and reads captions with styled text once instead of twice. Chapters no longer appear twice.
+- Collections. The Subscriptions filter froze the tab with about a hundred channels or more in the lists (168 ms per pass at 500 channels, now 1.7 ms). Its toolbar and the button on channel pages are back on today's pages, a change made in another tab is no longer overwritten, and importing a wrong file no longer deletes everything.
+
+### Fixed: Twitch
+
+- Folding the left sidebar, which Twitch also does by itself in a narrow window, hid every channel in it until the page was reloaded.
+- With the chat overlay on, changing the channel left the page without any chat until it was reloaded. The overlay now stays with you.
+- "All (favourites first)" did not put favourites first, and the sidebar's search box hid itself when the first channel did not match.
+- Drops were not claimed when the inventory was reached by a click inside the page, and the same "Claim" button was pressed again and again. "Claimed Moment" came up every five seconds.
+- After a change of channel the uptime was missing for five minutes, the old channel's emotes were drawn into the new chat for a while, and the lines already in chat skipped the filters. With emotes in a line, the chat filters read its words in the wrong order. A provider of emotes that failed once stayed out until the next channel.
+- The player's recovery jumped streams that were already playing again, and wrote to storage every 2.5 seconds for as long as a player stayed dead. The "Live" button could stop the stream, and now goes to two seconds behind live.
+- "Share clip" sent whatever was half written in the chat box along with the link.
+- Anonymous chat, switched on while no Twitch page was open, did not hold on the first one you opened: that page still joined the chat with your name.
+- Blocked categories still showed in the sidebar, and names with "&", accents or letters of other scripts stayed in the Browse grid.
+
+### Fixed: your lists and settings
+
+- One failed read of the browser's storage at the start of a page, followed by any save, could replace all lists with empty ones. The read is repeated now, and a page that could not read never writes over what is stored.
+- Browser sync threw away the lists of the computer that synced second, and removed entries came back. Lists changed in two places are now joined entry by entry. Please update the add-on on all your computers: 4.8.17 and older still replace the shared list. More than 100 KB cannot be shared; the lists on each computer stay complete.
+- Two open YouTube tabs could write to storage in turns without end.
+- Private windows: nothing is recorded by itself there any more, neither watched videos nor the speed of a channel, nor your last clip.
+- "Undo" in "Recent actions" takes back only what that action changed. It used to drop everything added since, and was greyed out for long lists.
+- Settings pages. In Basic view no message was ever visible, so a failed save looked like a saved one. The Tab key could not leave a shortcut field. Lists lost ticked rows and the keyboard's place after every change, unsaved edits were thrown away when anything else was saved, and the thirteenth preset disappeared without a word. "Remove selected" and "Clear everything" now say exactly what goes.
+- "@name" in the blocked chat users never matched. An imported entry with a number as its name stopped the whole script.
+
+### Changed
+
+- "Hide ads, promos & nudges" leaves YouTube's crisis-help and information panels where they are. It used to hide them with the ads.
+- Colours of buttons, badges and field borders on both settings pages and in the popup are strong enough to read (37 of 125 pairs were below the usual limit of 4.5 to 1). Every control the add-on puts on YouTube and Twitch has a name for screen readers and says whether it is on, and messages are read out.
+- An open YouTube channel page costs about 320 element searches a minute at rest instead of 337,000. Merging two lists of 20,000 channels takes 0.08 seconds instead of 10.
+
+### Validation
+
+- The fixes are those of the Firefox version 4.9.0, seen live there on 2026-12-23 and 24 on youtube.com, m.youtube.com and twitch.tv. What depends on the browser was looked at again in muted headless Chrome 153 with this extension, signed out.
+  - A blocked channel (KSI): its own collaborations were hidden beside a video, with the new option the others in which it takes part as well. The black panel over a blocked channel's collaboration came 0.57 seconds after the click, the page itself after 1.06. A channel page read "Watched 0 / 8000" and "2 / 8000" after two marks.
+  - A video with a German dub played "de.3" without "Keep the original audio" and the original "en-US.4" with it. One channel's 2x was not there on the next channel's video, nor after the extension was switched off.
+  - A video in a background tab, then shown, kept one volume. The boost went 150, 155, 160, 155% with the wheel.
+  - Twitch: with a saved boost a clip was not routed and kept its sound, also when it was opened inside the page from a boosted stream. Anonymous chat, switched on while no Twitch page was open, was in place about 0.6 seconds before the first page joined the chat. The chat overlay went along to the next channel, and the sidebar kept its channels folded and in a narrow window.
+  - Streams opened at `/live/<id>` and `/@name/live`: a blocked channel's was covered and paused, the others played with all our player buttons. The mute shortcut and YouTube's own mute button stayed in step.
+- Not checked: Twitch signed in, two real computers with browser sync, a premiere or a scheduled stream in the feeds (none was met). Edge and Opera.
+- Known and unchanged: a Twitch playback profile can only set the highest quality, and the recovery's step down in quality finds nothing to press, because Twitch only has these choices in the page while its quality menu is open. Tabs that were open during an update keep the old copy of the extension until they are reloaded.
+- Full suite passes 581/581 (180 before).
+
 ## 4.8.17 - 2026-11-27
 
 Brings this repo to the Firefox 4.8.17 feature set, apart from that version's "More free add-ons" card; the Firefox CHANGELOG has the full story.

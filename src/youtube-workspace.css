@@ -8,6 +8,7 @@
     --ytb-yw-accent: #065fd4;
     --ytb-yw-accent-soft: rgb(6 95 212 / 15%);
     --ytb-yw-danger: #b3261e;
+    --ytb-yw-success: #188038;
     --ytb-yw-radius: 12px;
 }
 
@@ -17,6 +18,8 @@ html[dark], html[dark-theme], html[data-theme="dark"] {
     --ytb-yw-text: var(--yt-spec-text-primary, #f1f1f1);
     --ytb-yw-muted: var(--yt-spec-text-secondary, #aaa);
     --ytb-yw-accent: #3ea6ff;
+    --ytb-yw-danger: #f28b82;
+    --ytb-yw-success: #81c995;
 }
 
 .ytb-yw-player-button {
@@ -155,7 +158,7 @@ body > .ytb-yw-workspace {
 .ytb-yw-input,
 .ytb-yw-select {
     background: var(--ytb-yw-bg);
-    border: 1px solid var(--ytb-yw-border);
+    border: 1px solid #7f7f7f;
     border-radius: 8px;
     box-sizing: border-box;
     color: var(--ytb-yw-text);
@@ -199,7 +202,7 @@ body > .ytb-yw-workspace {
 .ytb-yw-primary {
     background: var(--ytb-yw-accent);
     border-color: var(--ytb-yw-accent);
-    color: #fff;
+    color: var(--ytb-yw-bg);
 }
 
 .ytb-yw-danger {
@@ -263,7 +266,7 @@ body > .ytb-yw-workspace {
 }
 
 .ytb-yw-status[data-mode="success"] {
-    color: #188038;
+    color: var(--ytb-yw-success);
 }
 
 .ytb-yw-collection-toolbar {
@@ -313,6 +316,8 @@ body > .ytb-yw-workspace {
     position: absolute;
     right: 8px;
     top: 8px;
+    /* Transparent is not enough: it would still take the click meant for the thumbnail. */
+    pointer-events: none;
     transition: opacity 120ms ease, transform 120ms ease;
     width: 32px;
     z-index: 12;
@@ -321,6 +326,14 @@ body > .ytb-yw-workspace {
 .ytb-yw-card-host:hover > .ytb-yw-card-add,
 .ytb-yw-card-add:focus-visible {
     opacity: 1;
+    pointer-events: auto;
+}
+
+/* Touch screens have no hover, so the button could never be seen. */
+@media (hover: none) {
+    .ytb-yw-card-add {
+        display: none;
+    }
 }
 
 .ytb-yw-card-add:hover {
@@ -346,6 +359,8 @@ body > .ytb-yw-workspace {
     box-sizing: border-box;
     color: var(--ytb-yw-text);
     font-family: Roboto, Arial, sans-serif;
+    /* YouTube's own page is set to 10px. */
+    font-size: 14px;
     max-height: min(82vh, 720px);
     max-width: 620px;
     overflow: auto;

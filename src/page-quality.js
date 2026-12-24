@@ -10,9 +10,11 @@
  *                              content.js asks on every pass; the
  *                              per-video state lives here (see the
  *                              handler below).
- *   ytb-set-rate     { rate }  set the playback rate through the
+ *   ytb-set-rate     { rate, was }
+ *                              set the playback rate through the
  *                              player API so its UI stays in sync
- *                              (content.js sets the element rate too).
+ *                              (content.js sets the element rate too). With
+ *                              "was" only if the player still has that rate.
  *   ytb-get-video-data
  *              { token, vid }  read the active player's video ID and title;
  *                              answered with "ytb-video-data".
@@ -25,6 +27,10 @@
  *                              to the nearest available level — the same
  *                              selection player-controls.js performs directly
  *                              on Firefox.
+ *   ytb-original-audio
+ *              { vid }         play the original sound instead of a dub. As
+ *                              with ytb-max-quality, content.js asks on every
+ *                              pass and the per-video state lives here.
  *
  * Some requests are DOM events on document instead of messages, because
  * their callers need the answer synchronously:
@@ -41,6 +47,13 @@
  *   ytb-volume-set (detail "0".."100")
  *                              setVolume, unMute above 0, then answered like
  *                              a query.
+ *   ytb-tile-query (on a video tile, bubbling)
+ *                              answered with a ytb-tile-data event, detail a
+ *                              JSON string: the parts of YouTube's own data
+ *                              behind that tile which say whose video it is
+ *                              and for whom. feature-core.js reads them.
+ *   ytb-owner-query            answered with a ytb-owner-data event: whose
+ *                              video the player is on.
  *
  * Runs in the page world: no extension APIs, no storage access.
  * ================================================================== */
@@ -97,6 +110,71 @@
         answerVolume(player);
     });
 
+    function answer(what, find) {
+        let reply = '';
+        try {
+            const found = find();
+            if (found) reply = JSON.stringify(found);
+        } catch (err) { /* YouTube changed it: the content scripts read the page */ }
+        if (reply) document.dispatchEvent(new CustomEvent('ytb-' + what + '-data', { detail: reply }));
+    }
+
+    // Where the data is: see tileFacts() in feature-core.js, which looks in the
+    // same places on Firefox. Only what it reads crosses over: the whole of it
+    // is some 30 KB a tile.
+    document.addEventListener('ytb-tile-query', (e) => answer('tile', () => {
+        for (const holder of [e.target, e.target.querySelector('yt-lockup-view-model')]) {
+            const props = holder && holder.rawProps;
+            const data = props && typeof props.data === 'function' ? props.data() : holder && holder.data;
+            if (!data) continue;
+            const tile = data.content || data;
+            const lockup = tile.lockupViewModel || tile;
+            if (lockup.metadata) return { metadata: lockup.metadata };
+            const { longBylineText, shortBylineText, ownerText, badges } =
+                tile.videoRenderer || tile.videoWithContextRenderer || tile.compactVideoRenderer || tile;
+            if (longBylineText || shortBylineText || ownerText) return { longBylineText, shortBylineText, ownerText, badges };
+        }
+        return null;
+    }));
+
+    document.addEventListener('ytb-owner-query', () => answer('owner', () => {
+        const player = document.getElementById('movie_player');
+        const response = player && typeof player.getPlayerResponse === 'function' && player.getPlayerResponse();
+        if (!response || !response.videoDetails) return null;
+        const { videoId, channelId, author } = response.videoDetails;
+        const page = response.microformat && response.microformat.playerMicroformatRenderer;
+        return {
+            videoDetails: { videoId, channelId, author },
+            microformat: { playerMicroformatRenderer: { ownerProfileUrl: page && page.ownerProfileUrl } }
+        };
+    }));
+
+    // YouTube starts many videos with a dub in the page's language and
+    // remembers no other choice. The ID of a track's language ends in ".4" for
+    // the original and in ".3" for a dub. During an ad the track reads "und"
+    // until YouTube has loaded the video's own, and forgets a choice made before
+    // that (verified live 2026-12-23). A track picked by hand once the video
+    // plays stays. Same rules as content.js's direct (Firefox) path.
+    let audioDoneFor = '';
+    const trackLanguage = track => String(track.getLanguageInfo().getId());
+    const isOriginalTrack = track => trackLanguage(track).endsWith('.4');
+
+    function keepOriginalAudio(vid) {
+        const player = document.getElementById('movie_player');
+        if (!vid || typeof vid !== 'string' || vid === audioDoneFor ||
+            !player || typeof player.getAvailableAudioTracks !== 'function') return;
+        try {
+            if (player.getVideoData().video_id !== vid) return;   // still on the previous video
+            const current = player.getAudioTrack();
+            const original = [...player.getAvailableAudioTracks()].find(isOriginalTrack);
+            if (original && !isOriginalTrack(current)) {
+                if (trackLanguage(current) === 'und') return;
+                player.setAudioTrack(original);
+            }
+            if (player.getPlayerState() === 1 && !player.classList.contains('ad-showing')) audioDoneFor = vid;
+        } catch (err) { /* no tracks to choose from, or YouTube changed its player */ }
+    }
+
     // ytb-max-quality state for the video in the URL.
     const QUALITY_SETTLE_MS = 5000;
     let qualityTarget = { vid: null, firstSeenAt: 0, settled: false };
@@ -115,8 +193,15 @@
             const rate = Number(e.data.rate);
             if (!(rate >= 0.25 && rate <= 2)) return;
             const player = document.getElementById('movie_player');
+            const was = Number(e.data.was) || 0;
             try {
-                if (player && typeof player.setPlaybackRate === 'function') player.setPlaybackRate(rate);
+                if (!player || typeof player.setPlaybackRate !== 'function') return;
+                if (was && player.getPlaybackRate() !== was) return;
+                // A speed chosen by key is on the video alone, and stays there.
+                const video = was && player.querySelector('video');
+                const now = video ? video.playbackRate : was;
+                player.setPlaybackRate(rate);
+                if (now !== was) video.playbackRate = now;
             } catch (err) { /* content.js sets the element rate regardless */ }
             return;
         }
@@ -173,6 +258,11 @@
                 if (typeof player.setPlaybackQualityRange === 'function') player.setPlaybackQualityRange(quality, quality);
                 if (typeof player.setPlaybackQuality === 'function') player.setPlaybackQuality(quality);
             } catch (err) { /* player API changed; leave native setting alone */ }
+            return;
+        }
+
+        if (e.data.type === 'ytb-original-audio') {
+            keepOriginalAudio(e.data.vid);
             return;
         }
 

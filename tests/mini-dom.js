@@ -10,6 +10,14 @@ const NodeFilter = { SHOW_ELEMENT: 1, SHOW_TEXT: 4 };
 const IDENT = /^-?[_a-zA-Z -￿][-_a-zA-Z0-9 -￿]*/;
 const parsed = new Map();
 
+// Set by the test on the element (or by page-dom.js, which has a focus).
+const STATES = {
+    checked: el => !!el.checked,
+    hover: el => !!el.hovered,
+    'focus-visible': el => !!el.focusVisible,
+    'focus-within': el => !!el.ownerDocument && el.contains(el.ownerDocument.activeElement)
+};
+
 function findClose(s, start, open, close) {
     let depth = 0;
     let quote = '';
@@ -61,7 +69,7 @@ function parseAttr(body) {
 }
 
 function parseCompound(s, start) {
-    const c = { tag: null, ids: [], classes: [], attrs: [], nots: [], scope: false };
+    const c = { tag: null, ids: [], classes: [], attrs: [], nots: [], states: [], scope: false };
     let i = start;
     if (s[i] === '*') i++;
     else {
@@ -87,6 +95,7 @@ function parseCompound(s, start) {
             const name = m ? m[0].toLowerCase() : '';
             i += 1 + name.length;
             if (name === 'scope') c.scope = true;
+            else if (name in STATES) c.states.push(name);
             else if (name === 'not' && s[i] === '(') {
                 const end = findClose(s, i, '(', ')');
                 c.nots.push(parseList(s.slice(i + 1, end)));
@@ -157,6 +166,7 @@ function matchesCompound(el, c, scope) {
     }
     for (const a of c.attrs) if (!matchesAttr(el, a)) return false;
     for (const list of c.nots) if (matchesList(el, list, scope)) return false;
+    for (const state of c.states) if (!STATES[state](el)) return false;
     return true;
 }
 
@@ -219,16 +229,16 @@ class MiniNode {
         return insertAt(this, node, this.childNodes.length);
     }
     insertBefore(node, ref) {
+        if (ref && ref.parentNode !== this) throw new Error('NotFoundError: insertBefore a node that is not here');
+        if (node === ref) return node;
         detach(node);
-        const index = ref ? this.childNodes.indexOf(ref) : -1;
-        return insertAt(this, node, index < 0 ? this.childNodes.length : index);
+        return insertAt(this, node, ref ? this.childNodes.indexOf(ref) : this.childNodes.length);
     }
     removeChild(node) {
         const index = this.childNodes.indexOf(node);
-        if (index >= 0) {
-            this.childNodes.splice(index, 1);
-            node.parentNode = null;
-        }
+        if (index < 0) throw new Error('NotFoundError: removeChild of a node that is not here');
+        this.childNodes.splice(index, 1);
+        node.parentNode = null;
         return node;
     }
     replaceChild(node, old) {

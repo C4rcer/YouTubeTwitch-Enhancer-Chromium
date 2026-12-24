@@ -1058,12 +1058,13 @@
                             }
                         }
                     }
+                    // The newest count wins, also a smaller one: a channel
+                    // deletes videos, and tabs that each insist on the larger
+                    // number keep writing the whole record.
                     if (typeof incoming.total === 'number' && incoming.total >= 0) {
-                        if (local.total == null || incoming.total > local.total) {
+                        if (local.total !== incoming.total) {
                             local.total = incoming.total;
                             channelChanged = true;
-                        } else if (local.total > incoming.total) {
-                            localOnly = true;
                         }
                     } else if (local.total != null) {
                         localOnly = true;
