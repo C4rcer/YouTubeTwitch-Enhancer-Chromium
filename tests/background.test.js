@@ -16,7 +16,7 @@ function loadBackground(options = {}) {
     const local = Object.assign({ data: options.data }, options.local);
     const syncStore = Object.assign({}, options.sync);
     const syncWrites = [];
-    const session = {};
+    const session = options.session || {};
     const menus = { removeAll: 0, created: [] };
     const listeners = { installed: [], startup: [], message: [] };
     const context = {
@@ -235,6 +235,16 @@ test('the drops tab opens beside the stream, whichever window is in front', asyn
         await new Promise(resolve => setImmediate(resolve));
         assert.deepEqual(opened, [expected]);
     }
+});
+
+test('a worker restart does not open a second drops tab within the minute', async () => {
+    const opened = [], session = {};
+    const tabs = { create: async tab => { opened.push(tab.url); } };
+    await loadBackground({ tabs, session }).message({ action: 'ytbtw-claim-drops' }, {});
+    await new Promise(resolve => setImmediate(resolve));
+    await loadBackground({ tabs, session }).message({ action: 'ytbtw-claim-drops' }, {});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(opened.length, 1);
 });
 
 test('lookups leave nothing in the browser\'s disk cache and send no cookies', async () => {

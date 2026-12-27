@@ -96,8 +96,7 @@
         watchedStatus: $('watched-status')
     };
 
-    // Watched-history database (src/watched-db.js). May be absent if the
-    // script failed to load; the section then reports "unavailable".
+    // Watched database (src/watched-db.js); absent if it failed to load, then the section says "unavailable".
     const WDB = window.YTBWatchedDB || null;
 
     const PAGE_SIZE = 500;
@@ -113,8 +112,7 @@
         return output;
     }
 
-    // Saves and redraws, then says `message`. When the browser refuses the
-    // write, the page goes back to what is stored and says that instead.
+    // Saves, redraws, then says `message`; a refused write puts the page back to what is stored and says so.
     async function commit(message, recent) {
         if (recent && window.YTBFeatures && data.settings.recentActionsEnabled !== false) {
             data.recentActions = window.YTBFeatures.addRecentAction(data.recentActions, {
@@ -176,9 +174,8 @@
         container.appendChild(nav);
     }
 
-    // A list is drawn again only when its own entries changed. The volume of
-    // a YouTube tab is saved in the same record, and must not cost the ticks,
-    // the scroll position or the keyboard focus in here.
+    // A list redraws only when its own entries changed: a YouTube tab saving its volume must not cost ticks, scroll
+    // or focus.
     const drawn = new Map();
     function draw(list, source, build) {
         const now = JSON.stringify(source);
@@ -252,9 +249,7 @@
         renderSyncStatus();
     }
 
-    // The threshold is a fixed-choice dropdown (70/80/90/95/100), but a legacy
-    // install may hold another value (e.g. the old 75% default). Surface it as
-    // an extra option rather than silently snapping it to the wrong choice.
+    // The dropdown offers 70/80/90/95/100; a legacy value (the old 75%) gets an extra option instead of snapping.
     function setThresholdValue(sel, val) {
         val = String(val);
         if (![...sel.options].some(o => o.value === val)) {
@@ -321,8 +316,7 @@
         if (!data.settings.syncBlockLists) { els.syncStatus.textContent = ''; return; }
         if (await YTB.isAndroid()) { els.syncStatus.textContent = YTB.NO_SYNC_ON_ANDROID; return; }
         try {
-            const r = await api.storage.local.get('ytbSyncStatus');
-            const s = r.ytbSyncStatus;
+            const s = (await api.storage.local.get(YTB.SYNC_STATUS_KEY))[YTB.SYNC_STATUS_KEY];
             if (!s) { els.syncStatus.textContent = ''; return; }
             els.syncStatus.textContent = s.ok
                 ? 'Last synced ' + new Date(s.at).toLocaleString() + '.'
@@ -608,9 +602,8 @@
         const before = snapshotKeys(keys);
         const channels = [], videos = [];
         boxes.forEach(cb => (cb._kind === 'channel' ? channels : videos).push(cb._ref));
-        // The rows can be older than `data`, which is a new copy after every
-        // save: compare the entries, not the objects. By every field while the
-        // entry still has them all, because two channels can have one name.
+        // Rows can be older than `data` (a new copy per save): compare entries, by every field while present (two
+        // channels can share a name).
         const alike = (a, b) => YTB.sameChannel.fields.every(field => (a[field] || '') === (b[field] || ''));
         const gone = channels.map(x => [x, data.blockedChannels.some(c => alike(c, x)) ? alike : YTB.sameChannel]);
         data.blockedChannels = data.blockedChannels.filter(c => !gone.some(([x, same]) => same(x, c)));
@@ -779,17 +772,16 @@
         YTB.onChanged((d) => { data = d; render(); });
     }
 
-    // SponsorBlock user ID lives in its own storage key (outside `data`) so
-    // list-clearing and sync never touch it. Pasting the ID from the
-    // official SponsorBlock extension carries reputation over.
+    // The SponsorBlock user ID has its own key, so clearing lists and sync never touch it; pasting one carries its
+    // reputation over.
     function wireSbUserId() {
         const input = $('sb-uid');
         const copy = $('sb-uid-copy');
         if (!input) return;
         let saved = '';
-        api.storage.local.get('sbUserId').then(r => { saved = input.value = r.sbUserId || ''; });
-        // On Enter or when the field is left, not on every key: a lost ID
-        // can't be looked up anywhere, so one stray key must not replace it.
+        const UID = YTB.SB_USER_ID_KEY;
+        api.storage.local.get(UID).then(r => { saved = input.value = r[UID] || ''; });
+        // On Enter or blur, not per key: a lost ID can't be recovered, so one stray key must not replace it.
         input.addEventListener('change', async () => {
             const id = input.value.trim();
             if (id === saved) { input.value = saved; return; }
@@ -803,8 +795,8 @@
                 return;
             }
             try {
-                if (id) await api.storage.local.set({ sbUserId: id });
-                else await api.storage.local.remove('sbUserId');
+                if (id) await api.storage.local.set({ [UID]: id });
+                else await api.storage.local.remove(UID);
             } catch (e) {
                 input.value = saved;
                 status('Could not save: ' + String(e && e.message || e), true);

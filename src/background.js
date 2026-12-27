@@ -1,13 +1,5 @@
-/* ==================================================================
- * Background script (runs as the MV3 service worker on Chromium; pulled
- * in by background-sw.js together with common.js).
- *   - Registers right-click menu entries on YouTube and relays clicks
- *     to the content script of the active tab.
- *   - Opens the onboarding page on first install.
- *   - Mirrors the block lists to storage.sync (the browser's own sync)
- *     when the "syncBlockLists" setting is on. storage.local stays the
- *     source of truth; sync is a chunked JSON mirror (8KB/item quota).
- * ================================================================== */
+// Background (the MV3 service worker, loaded by background-sw.js after common.js): context menus, community-data
+// lookups for the content scripts, and the storage.sync mirror of the block lists (storage.local stays the truth).
 /* global YTB, YTBFeatures */
 (function () {
     'use strict';
@@ -18,69 +10,33 @@
     const HAS_MENUS = !!api.contextMenus;
 
     /* ---------------- context menus ---------------- */
+    const MENUS = [
+        ['ytb-block-channel', 'Block this YouTube channel', YT_PATTERNS],
+        ['ytb-hide-video', 'Hide this video', YT_PATTERNS],
+        ['ytb-mark-watched', 'Mark video as watched', YT_PATTERNS],
+        ['ytb-sep', null, YT_PATTERNS],
+        ['ytb-open-options', 'Advanced settings…', YT_PATTERNS],
+        ['ytbtw-block-channel', 'Block this Twitch channel', TW_PATTERNS],
+        ['ytbtw-block-category', 'Block this Twitch category', TW_PATTERNS],
+        ['ytbtw-sep', null, TW_PATTERNS],
+        ['ytbtw-open-options', 'Twitch advanced settings…', TW_PATTERNS]
+    ];
+
     function buildMenus() {
         if (!HAS_MENUS) return;
         api.contextMenus.removeAll(() => {
-            api.contextMenus.create({
-                id: 'ytb-block-channel',
-                title: 'Block this YouTube channel',
-                contexts: ['all'],
-                documentUrlPatterns: YT_PATTERNS
-            });
-            api.contextMenus.create({
-                id: 'ytb-hide-video',
-                title: 'Hide this video',
-                contexts: ['all'],
-                documentUrlPatterns: YT_PATTERNS
-            });
-            api.contextMenus.create({
-                id: 'ytb-mark-watched',
-                title: 'Mark video as watched',
-                contexts: ['all'],
-                documentUrlPatterns: YT_PATTERNS
-            });
-            api.contextMenus.create({
-                id: 'ytb-sep',
-                type: 'separator',
-                contexts: ['all'],
-                documentUrlPatterns: YT_PATTERNS
-            });
-            api.contextMenus.create({
-                id: 'ytb-open-options',
-                title: 'Advanced settings…',
-                contexts: ['all'],
-                documentUrlPatterns: YT_PATTERNS
-            });
-            api.contextMenus.create({
-                id: 'ytbtw-block-channel',
-                title: 'Block this Twitch channel',
-                contexts: ['all'],
-                documentUrlPatterns: TW_PATTERNS
-            });
-            api.contextMenus.create({
-                id: 'ytbtw-block-category',
-                title: 'Block this Twitch category',
-                contexts: ['all'],
-                documentUrlPatterns: TW_PATTERNS
-            });
-            api.contextMenus.create({
-                id: 'ytbtw-sep',
-                type: 'separator',
-                contexts: ['all'],
-                documentUrlPatterns: TW_PATTERNS
-            });
-            api.contextMenus.create({
-                id: 'ytbtw-open-options',
-                title: 'Twitch advanced settings…',
-                contexts: ['all'],
-                documentUrlPatterns: TW_PATTERNS
-            });
+            for (const [id, title, documentUrlPatterns] of MENUS) {
+                const item = title ? { id, title } : { id, type: 'separator' };
+                api.contextMenus.create(Object.assign(item, { contexts: ['all'], documentUrlPatterns }), () => {
+                    // A duplicate id after a partial removeAll lands here instead of passing silently.
+                    const err = api.runtime.lastError;
+                    if (err) console.warn('[YT Blocker] Menu entry ' + id + ' not created:', err.message);
+                });
+            }
         });
     }
 
-    // Built on every background start rather than in onInstalled/onStartup:
-    // neither fires when a disabled add-on is re-enabled, which left the
-    // entries missing until the next browser restart.
+    // Built at every start: onInstalled/onStartup don't fire when a disabled add-on is re-enabled.
     buildMenus();
 
     api.runtime.onInstalled.addListener((details) => {
@@ -91,20 +47,12 @@
         if (details && details.reason === 'update') api.storage.local.remove('ytbDiagnostics').catch(() => {});
     });
 
-    /* ---------------- Community data proxies (opt-in features) ----------
-     * SponsorBlock / DeArrow / Return YouTube Dislike lookups run here in
-     * the background so the page CSP never interferes. The manifest declares
-     * only the two community API hosts used by these fixed requests.
-     *   - SponsorBlock & DeArrow data: CC BY-NC-SA 4.0, by Ajay Ramachandran
-     *     (https://sponsor.ajay.app). Lookups use the k-anonymity endpoints:
-     *     only the start of the video ID's sha256 leaves the browser. Segments
-     *     take 5 to 32 characters by the API's documentation (5 recommended;
-     *     4 still answers, with 27 KB instead of 1 KB, measured 2026-12-23),
-     *     DeArrow takes exactly 4.
-     *   - Return YouTube Dislike (https://returnyoutubedislike.com): free
-     *     with attribution; limits 100 req/min & 10k/day, far above what a
-     *     per-watch-page cache can generate.
-     * ------------------------------------------------------------------ */
+    // Community data (opt-in), fetched here so the page CSP never interferes.
+    // - SponsorBlock and DeArrow (CC BY-NC-SA 4.0, Ajay Ramachandran, sponsor.ajay.app): k-anonymity endpoints, so only
+    //   the start of the video ID's sha256 leaves the browser. Segments take a 5-32 character prefix (4 answers 27 KB
+    //   instead of 1 KB), DeArrow exactly 4.
+    // - Return YouTube Dislike: free with attribution; 100 requests/min and 10k/day, far above a per-page cache's
+    //   need.
     const SB_API = 'https://sponsor.ajay.app';
     const RYD_API = 'https://returnyoutubedislikeapi.com';
     const commCache = new Map();          // key -> { at, value }
@@ -112,9 +60,8 @@
     const COMM_MAX = 600;
     const commFailAt = { sb: 0, de: 0, ryd: 0 };
 
-    // Nothing of a lookup goes to the disk cache: some addresses hold a video
-    // ID, and the tab that asks may be private. A server that never answers
-    // must not hold a lookup slot for minutes.
+    // No disk cache (some addresses hold a video ID, the tab may be private), and a silent server must not hold a
+    // slot.
     const limit = () => ({ cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(8000) });
 
     function commGet(key) {
@@ -169,9 +116,8 @@
             const map = await r.json();
             const mine = map && map[videoId];
             if (!mine) return commSet(key, {});
-            // Same pick as DeArrow itself: only the top-ranked submission
-            // counts (the API lists locked first, then by votes). When that is
-            // the original, or it was voted down, the original stays.
+            // As DeArrow itself: only the top submission counts (locked first, then votes); if that is the original
+            // or voted down, the original stays.
             const usable = x => !!x && !x.original && (x.locked || x.votes >= 0);
             const topTitle = (mine.titles || [])[0];
             const topThumb = (mine.thumbnails || [])[0];
@@ -204,10 +150,7 @@
         }
     }
 
-    // Emote-list fetches for the Twitch content script. Chromium content
-    // scripts fetch under the page's CORS/CSP rules, so the lookups run
-    // here, where the manifest's host permissions apply. Fixed allowlist —
-    // never an open proxy.
+    // Emote lists for twitch.js, fetched here where the host permissions apply. Fixed allowlist, never an open proxy.
     const FETCH_ALLOW = [
         'https://api.betterttv.net/',
         'https://api.frankerfacez.com/',
@@ -217,8 +160,7 @@
         if (typeof url !== 'string' || !FETCH_ALLOW.some(p => url.startsWith(p))) {
             return { ok: false, error: 'blocked url' };
         }
-        // twitch.js stops waiting after 8 s; abort here too so a provider
-        // that never answers doesn't keep the service worker busy.
+        // twitch.js gives up after 8 s: abort here too, so the worker isn't kept busy.
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 8000);
         try {
@@ -233,14 +175,10 @@
         }
     }
 
-    /* ---- SponsorBlock submissions & votes (always user-initiated) -----
-     * Both carry the local SponsorBlock user ID: a random secret that
-     * accumulates reputation server-side. It lives in its own storage key
-     * (outside `data`) so list-clearing and sync never touch it, and the
-     * options page lets users paste the ID from the official SponsorBlock
-     * extension so an existing reputation carries over.
-     * ------------------------------------------------------------------ */
-    const SB_UID_KEY = 'sbUserId';
+    // SponsorBlock submissions and votes (user-initiated) carry the local user ID, a random secret that earns
+    // reputation. Its own key, so clearing lists and sync never touch it; the options page accepts an existing one.
+    const SB_UID_KEY = YTBFeatures.SB_USER_ID_KEY;
+    const DATA = YTBFeatures.STORAGE_KEY;
 
     async function sbUserId() {
         const r = await api.storage.local.get(SB_UID_KEY);
@@ -301,11 +239,25 @@
         }
     }
 
-    // Messages from the content scripts (they can't open extension pages,
-    // manage tabs, or make CSP-free cross-origin fetches themselves).
-    // Chromium ignores a Promise returned from onMessage, so async replies
-    // go through sendResponse + `return true` instead.
+    // Messages from the content scripts (they can't open extension pages, manage tabs or fetch cross-origin without
+    // CSP). Chromium ignores a returned Promise: async replies use sendResponse and `return true`.
+    // The worker can stop between two claim messages, so the last opening is kept in storage.session too.
     let dropClaimTabAt = 0;
+    async function openDropsInventory(sender) {
+        if (Date.now() - dropClaimTabAt < 60000) return;
+        dropClaimTabAt = Date.now();
+        try {
+            const before = (await api.storage.session.get('dropClaimTabAt')).dropClaimTabAt || 0;
+            if (Date.now() - before < 60000) { dropClaimTabAt = before; return; }
+            await api.storage.session.set({ dropClaimTabAt });
+        } catch (e) { /* no session storage: the in-memory time still holds */ }
+        const inventory = { url: 'https://www.twitch.tv/drops/inventory#ytbtw-autoclaim', active: false };
+        // Beside the stream: a private window in front has another login.
+        const beside = sender && sender.tab ? { windowId: sender.tab.windowId } : {};
+        api.tabs.create(Object.assign(beside, inventory))
+            .catch(() => api.tabs.create(inventory)).catch(() => {});
+    }
+
     api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!msg || !msg.action) return;
         let reply = null;
@@ -327,17 +279,8 @@
         } else if (msg.action === 'ytbtw-open-options') {
             api.tabs.create({ url: api.runtime.getURL('src/twitch-options.html') }).catch(() => {});
         } else if (msg.action === 'ytbtw-claim-drops') {
-            // Open the drops inventory in a background (inactive) tab so the
-            // stream the user is watching is never disturbed. That tab's own
-            // content script claims and then asks to be closed. Guard against
-            // opening more than one within a short window.
-            if (Date.now() - dropClaimTabAt < 60000) return;
-            dropClaimTabAt = Date.now();
-            const inventory = { url: 'https://www.twitch.tv/drops/inventory#ytbtw-autoclaim', active: false };
-            // Beside the stream: a private window in front has another login.
-            const beside = sender && sender.tab ? { windowId: sender.tab.windowId } : {};
-            api.tabs.create(Object.assign(beside, inventory))
-                .catch(() => api.tabs.create(inventory)).catch(() => {});
+            // An inactive tab, so the stream stays in front; its own content script claims and closes it.
+            openDropsInventory(sender);
         } else if (msg.action === 'ytbtw-close-self') {
             if (sender && sender.tab && sender.tab.id != null) {
                 api.tabs.remove(sender.tab.id).catch(() => {});
@@ -365,49 +308,34 @@
         });
     }
 
-    /* ---------------- browser-sync mirror ----------------
-     * Layout in storage.sync:
-     *   ytbSyncMeta            { chunks, updatedAt, check, device, clock }
-     *   ytbSyncChunk0..N       slices of the lists JSON
-     * Strategy: every pass is a three-way merge of the local lists, the synced
-     * lists and what both last had in common (ytbSyncBase, storage.local), so
-     * additions and removals made on either side both survive. Switching sync
-     * on joins both sides. Only the lists sync, settings stay local.
-     * ---------------------------------------------------- */
+    // Browser-sync mirror. storage.sync holds ytbSyncMeta { chunks, updatedAt, check, device, clock } and
+    // ytbSyncChunk0..N (slices of the lists JSON). Each pass is a three-way merge of local, synced and their last
+    // common state (ytbSyncBase), so additions and removals on either side survive. Only the lists sync.
     const META_KEY = 'ytbSyncMeta';
     const CHUNK_PREFIX = 'ytbSyncChunk';
     const MAX_CHUNKS = 13;              // as many as 100 KB of sync storage can hold
-    // storage.local: the lists this device and sync last had in common. With
-    // them a merge can tell "removed here" from "added there"; without them
-    // it can only take one side whole or bring every removed entry back.
-    //   { device, count, clock, str, shared: { clock, str } | null, tornAt }
-    // clock counts the writes of each device that a revision contains, and
-    // shared is the last revision another device wrote (so it is known to
-    // have reached the server, unlike our own last write). tornAt: see
-    // waitsForOther().
+    // ytbSyncBase (storage.local) { device, count, clock, str, shared, tornAt }: what this device and sync last shared,
+    // so a merge tells "removed here" from "added there". clock counts each device's writes in a revision; shared is
+    // the last revision another device wrote (known to have reached the server). tornAt: see waitsForOther().
     const BASE_KEY = 'ytbSyncBase';
     const TORN_WAIT = 60 * 60000;
-    // Firefox checks each item as key length + the UTF-8 bytes of its JSON
-    // value against an 8192-byte quota, so a chunk is cut by that measure,
-    // not by UTF-16 length: quotes and backslashes are escaped to two bytes,
-    // CJK text takes three, and a surrogate pair is never split.
+    // Quota is key length plus the UTF-8 bytes of the JSON value per item (8192): chunks are cut by that, quotes and
+    // backslashes count two, and a surrogate pair is never split.
     const CHUNK_BYTES = 8000;
     const SYNC_CHANNEL_CAP = 300;     // collections, and sidebar entries, in total
     const SYNC_FAVORITE_CAP = 150;
     let syncTimer = null;
     let syncRun = Promise.resolve();
 
-    // Keyword-style lists, mirrored verbatim. Channel and category lists need
-    // identity-aware merging and are named in mergeLists().
+    // Keyword-style lists, mirrored as they are; channel and category lists merge by identity in mergeLists().
     const SIMPLE_LIST_FIELDS = [
         'hiddenVideoIds', 'blockedKeywords', 'twitchBlockedKeywords',
         'twitchBlockedTags', 'twitchHighlightKeywords',
         'twitchChatBlockKeywords', 'twitchChatBlockUsers', 'ytCommentKeywords'
     ];
 
-    // Collection data is quota-aware: retain collection/group structure and a
-    // bounded number of channel identities rather than letting one large local
-    // library crowd every other synced list out of the sync quota.
+    // Collections and sidebar groups keep their structure but a bounded number of channels, so one big library can't
+    // crowd out the other lists.
     function collectionsForSync(collections) {
         let remaining = SYNC_CHANNEL_CAP;
         return collections.map(collection => {
@@ -429,6 +357,8 @@
         return { favorites, groups };
     }
 
+    // sbWhitelist and ytChannelSpeeds stay per-device on purpose: sync promises the block lists only (PRIVACY.md,
+    // settings text).
     function listsOf(data) {
         const d = YTB.normalize(data);
         const out = {
@@ -443,14 +373,12 @@
     }
 
     async function getLocal() {
-        const r = await api.storage.local.get('data');
-        return YTB.normalize(r.data);
+        const r = await api.storage.local.get(DATA);
+        return YTB.normalize(r[DATA]);
     }
 
-    // The sync mirror only rewrites the lists. The hidden-video details and
-    // undo history live in their own keys, so drop the empty placeholders
-    // normalize() adds, but keep a copy an older version left inside `data`
-    // for the migration below.
+    // The mirror rewrites only the lists: drop the empty placeholders normalize() adds for the split keys, keep an
+    // old copy for the migration below.
     function dataOnly(record) {
         const out = Object.assign({}, record);
         if (!out.recentActions || !out.recentActions.length) delete out.recentActions;
@@ -461,7 +389,7 @@
     }
 
     async function setSyncStatus(s) {
-        try { await api.storage.local.set({ ytbSyncStatus: s }); } catch (e) { /* ignore */ }
+        try { await api.storage.local.set({ [YTBFeatures.SYNC_STATUS_KEY]: s }); } catch (e) { /* ignore */ }
     }
 
     function checksum(str) {
@@ -478,9 +406,8 @@
         const parts = await api.storage.sync.get(keys);
         let str = '';
         for (let i = 0; i < meta.chunks; i++) str += parts[CHUNK_PREFIX + i] || '';
-        // No check: this ytbSyncMeta is from a version before 4.9. That one writes
-        // no leading spaces, so here its chunks stand beside some of ours, and
-        // entries are missing in between.
+        // No check: a pre-4.9 meta. Those write no leading spaces, so their chunks can stand beside ours with entries
+        // missing.
         const mixed = meta.check == null && str.startsWith(' ');
         str = str.trimStart();          // see pushSync()
         // Keys arrive one by one, so this can still be half of a write.
@@ -514,14 +441,9 @@
         return parts;
     }
 
-    // Sync merges key by key: where the server has a new value it wins, any
-    // other key keeps the one of this device. So every write changes every
-    // key, those a short list does not need included. Then one whole write
-    // wins, and never half of it beside half of another. Leading spaces shift
-    // all the chunks, and JSON ignores them; the count of all writes so far
-    // differs from that of any write this one follows. By eight each time, which
-    // is more than any character takes: 7999 and 8000 bytes can both end before
-    // the same quote. And never none, because readSync() goes by them.
+    // Sync merges key by key, so every write changes every key (unused ones included): then one whole write wins, never
+    // halves of two. Leading spaces (ignored by JSON) shift all chunks, by eight per write (more than any character
+    // takes), never zero, since readSync() relies on them.
     async function pushSync(str, device, clock) {
         const count = Object.values(clock).reduce((sum, n) => sum + n, 0);
         const parts = syncChunks(' '.repeat(8 + count * 8 % 199) + str);
@@ -538,9 +460,9 @@
         return setSyncStatus({ ok: false, error: String(err && err.message || err), at: Date.now() });
     }
 
-    /* ---- three-way merge ---- */
-    // `same` tells whether two entries are one channel or category (see
-    // YTB.finder); keywords and video IDs are compared as they are.
+    // ---- three-way merge ----
+    // `same` tells whether two entries are one channel or category (see YTB.finder); keywords and IDs compare as they
+    // are.
     const sameKey = Object.assign((a, b) => a.key.toLowerCase() === b.key.toLowerCase(), { fields: ['key'] });
     const sameLogin = Object.assign((a, b) => a.login === b.login, { fields: ['login'] });
 
@@ -550,9 +472,8 @@
         return item => known.has(item);
     }
 
-    // common: the entries both sides last shared, or null when that is not
-    // known (then nothing counts as removed). cut: the other side sent only
-    // part of its list, so an entry it lacks was not necessarily removed.
+    // common: what both sides last shared, or null if unknown (nothing counts as removed). cut: the other side sent
+    // part of its list, so a missing entry was not necessarily removed.
     function mergeList(common, local, remote, same, cut) {
         const inLocal = finder(local, same);
         const inRemote = finder(remote, same);
@@ -587,8 +508,8 @@
 
     const countChannels = groups => groups.reduce((n, group) => n + group.channels.length, 0);
 
-    // The local record with the changes of the other side merged in. A list
-    // the other side does not have at all (an older version wrote it) stays.
+    // The local record with the other side's changes merged in. A list the other side lacks entirely (older version)
+    // stays.
     function mergeLists(local, lists, commonStr) {
         const next = YTB.normalize(local);
         const inc = YTB.normalize(lists);
@@ -620,8 +541,8 @@
     // Does revision a contain everything revision b contains?
     const covers = (a, b) => !!a && !!b && Object.keys(b).every(key => (a[key] || 0) >= b[key]);
 
-    // normalize() dates an undated entry with the current time, so dates alone
-    // must never count as a difference: every pass would write again.
+    // normalize() dates undated entries with the current time: dates must never count as a difference, or every pass
+    // would write.
     const undated = str => str.replace(/"addedAt":\d+/g, '');
 
     function commonLists(base, remote) {
@@ -632,25 +553,21 @@
         return '';
     }
 
-    // Versions before 4.9 rewrite only the keys that changed, which can leave
-    // the server with half of one device's write beside half of another's. If
-    // both wrote again, each would win the same half as before, every time. So
-    // the one whose ytbSyncMeta is there does, and the others wait for it, for
-    // an hour at most: it may be switched off.
+    // Pre-4.9 versions rewrite only changed keys, which can leave half of one device's write beside half of
+    // another's;
+    // both would win the same halves forever. So the device whose meta is there wins, the others wait up to an hour.
     function waitsForOther(remote, base) {
         if (!remote || !remote.torn || !remote.device || remote.device === base.device) return 0;
         const waited = Date.now() - (base.tornAt || Date.now());
         return waited >= 0 && waited < TORN_WAIT ? TORN_WAIT - waited : 0;
     }
 
-    // One pass: take in what sync holds, then write back what it lacks. Works
-    // from storage alone, so a restarted background page, a failed write or a
-    // change made while another one was on its way needs no special handling.
-    // union: sync was just switched on, so nothing counts as removed.
+    // One pass: take in what sync holds, write back what it lacks. From storage alone, so a restarted worker or a
+    // failed write needs nothing special. union: sync was just switched on, so nothing counts as removed.
     async function reconcile(union) {
         let remote = await readSync();
-        const stored = await api.storage.local.get(['data', BASE_KEY]);
-        const local = YTB.normalize(stored.data);
+        const stored = await api.storage.local.get([DATA, BASE_KEY]);
+        const local = YTB.normalize(stored[DATA]);
         if (!local.settings.syncBlockLists) return;
         const base = Object.assign({
             device: crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : Math.random().toString(36).slice(2, 10),
@@ -677,8 +594,7 @@
             const lists = YTB.normalize(remote.lists);
             theirs = listsOf(lists);
             const common = union || remote.mixed ? '' : commonLists(base, remote);
-            // Nothing new on the other side: the local lists stand as they
-            // are, order and names included.
+            // Nothing new on the other side: the local lists stand as they are, order and names included.
             if (!common || common !== remote.str) {
                 next = mergeLists(local, Object.fromEntries(Object.keys(remote.lists)
                     .filter(field => field in lists).map(field => [field, lists[field]])), common);
@@ -686,7 +602,7 @@
         }
         const mine = listsOf(next);
         if (mine !== listsOf(local) || JSON.stringify(next.ytCollections) !== JSON.stringify(local.ytCollections) ||
-            JSON.stringify(next.twitchSidebar) !== JSON.stringify(local.twitchSidebar)) items.data = dataOnly(next);
+            JSON.stringify(next.twitchSidebar) !== JSON.stringify(local.twitchSidebar)) items[DATA] = dataOnly(next);
         const revision = remote && { clock: remote.clock, str: remote.str };
         if (remote && remote.device !== base.device && JSON.stringify(revision) !== JSON.stringify(base.shared)) {
             base.shared = revision;
@@ -718,9 +634,9 @@
     }
 
     api.storage.onChanged.addListener((changes, area) => {
-        if (area === 'local' && changes.data) {
-            const next = YTB.normalize(changes.data.newValue);
-            const old = changes.data.oldValue ? YTB.normalize(changes.data.oldValue) : null;
+        if (area === 'local' && changes[DATA]) {
+            const next = YTB.normalize(changes[DATA].newValue);
+            const old = changes[DATA].oldValue ? YTB.normalize(changes[DATA].oldValue) : null;
             if (!next.settings.syncBlockLists) {
                 // Switched off: keep no second copy of the lists around.
                 if (old && old.settings.syncBlockLists) {
@@ -741,19 +657,13 @@
         }
     });
 
-    /* ---------------- Storage layout ----------------
-     * 4.8.7 moved the hidden-video details and the undo history out of
-     * `data` into their own keys (see feature-core.js). Readers join both
-     * places and every writer of those keys folds the old copy in, but the
-     * copy left inside `data` would still be resent to every tab on each
-     * `data` write until something touched it, so move it once here.
-     * ------------------------------------------------ */
+    // 4.8.7 split the hidden-video details and undo history into their own keys (feature-core.js). Move a copy left
+    // in `data` once, or every `data` write resends it to every tab.
     async function migrateSplitRecords() {
         const metaKey = YTBFeatures.HIDDEN_VIDEO_META_KEY;
         const historyKey = YTBFeatures.RECENT_ACTIONS_KEY;
-        // Read the large keys only when there is something to move: on
-        // Chromium this runs each time the service worker starts.
-        const { data } = await api.storage.local.get('data');
+        // Read the big keys only when something is to move: this runs at every worker start.
+        const data = (await api.storage.local.get(DATA))[DATA];
         if (!data || typeof data !== 'object' ||
             !('hiddenVideoMetadata' in data || 'recentActions' in data)) return;
         const r = await api.storage.local.get([metaKey, historyKey]);
@@ -761,14 +671,13 @@
         delete next.hiddenVideoMetadata;
         delete next.recentActions;
         await api.storage.local.set({
-            data: next,
+            [DATA]: next,
             [metaKey]: YTBFeatures.mergeHiddenVideoMetadata(data.hiddenVideoMetadata, r[metaKey]),
             [historyKey]: YTBFeatures.mergeRecentActions(data.recentActions, r[historyKey])
         });
     }
 
-    // On browser startup: migrate first (both rewrite `data`), then reconcile
-    // with whatever sync has.
+    // On browser startup: migrate first (both rewrite `data`), then reconcile with whatever sync has.
     (async () => {
         try { await migrateSplitRecords(); } catch (e) { /* retried on the next start */ }
         try {

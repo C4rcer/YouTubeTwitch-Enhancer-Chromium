@@ -74,8 +74,7 @@
     const PAGE_SIZE = 500;
     const listPages = { channels: 0, categories: 0 };
 
-    // Chip lists all behave identically: an input + Add button feeding a
-    // string array, rendered as removable chips.
+    // Chip lists all behave identically: an input + Add button feeding a string array, rendered as removable chips.
     const CHIP_LISTS = [
         { input: 'kwInput', btn: 'kwBtn', list: 'kwList', field: 'twitchBlockedKeywords',
           what: 'keyword', empty: 'No keywords yet — streams are never filtered by title.' },
@@ -99,8 +98,7 @@
         return output;
     }
 
-    // Saves and redraws, then says `message`. When the browser refuses the
-    // write, the page goes back to what is stored and says that instead.
+    // Saves, redraws, then says `message`; a refused write puts the page back to what is stored and says so.
     async function commit(message, recent) {
         if (recent && window.YTBFeatures && data.settings.recentActionsEnabled !== false) {
             data.recentActions = window.YTBFeatures.addRecentAction(data.recentActions, {
@@ -162,9 +160,8 @@
         container.appendChild(nav);
     }
 
-    // A list is drawn again only when its own entries changed. The volume of
-    // a YouTube tab is saved in the same record, and must not cost the ticks,
-    // the scroll position or the keyboard focus in here.
+    // A list redraws only when its own entries changed: a YouTube tab saving its volume must not cost ticks, scroll
+    // or focus.
     const drawn = new Map();
     function draw(list, source, build) {
         const now = JSON.stringify(source);
@@ -418,8 +415,7 @@
         const before = snapshotKeys(keys);
         const channels = [], categories = [];
         boxes.forEach(cb => (cb._kind === 'channel' ? channels : categories).push(cb._ref));
-        // The rows can be older than `data`, which is a new copy after every
-        // save: compare the entries, not the objects.
+        // Rows can be older than `data` (a new copy per save): compare entries, not objects.
         data.twitchBlockedChannels = data.twitchBlockedChannels.filter(c => !channels.some(x => YTB.sameTwitchChannel(x, c)));
         data.twitchBlockedCategories = data.twitchBlockedCategories.filter(c => !categories.some(x => YTB.sameTwitchCategory(x, c)));
         await commit('Removed ' + channels.length + ' channels and ' + categories.length + ' categories.',

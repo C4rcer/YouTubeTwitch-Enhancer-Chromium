@@ -47,6 +47,15 @@ function loadCommon() {
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+test('Twitch pages that are no channel are refused, as the page itself skips them', () => {
+    const { YTB } = loadCommon();
+    for (const input of ['inventory', '@following', 'https://www.twitch.tv/inventory', 'twitch.tv/store/']) {
+        assert.equal(YTB.parseTwitchChannelInput(input), null, input);
+    }
+    assert.deepEqual({ ...YTB.parseTwitchChannelInput('https://www.twitch.tv/Some_Streamer') }, { login: 'some_streamer', name: '' });
+    assert.deepEqual({ ...YTB.parseTwitchChannelInput('@shroud') }, { login: 'shroud', name: '' });
+});
+
 test('common normalization supplies and clamps the new feature schema', () => {
     const { YTB } = loadCommon();
     const data = YTB.normalize({

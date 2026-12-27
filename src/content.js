@@ -1,19 +1,5 @@
-/* ==================================================================
- * YouTube/Twitch Enhancer — YouTube content script
- *
- * Runs on every YouTube page. Responsibilities:
- *   - Remove Shorts (sidebar, tabs, shelves, /shorts redirect)   [setting]
- *   - Hide already-watched videos past a threshold               [setting]
- *   - Hide individually-blocked video IDs
- *   - Hide every tile from a blocked channel
- *   - Strip ad / promo / nudge clutter so the grid reflows
- *   - Handle right-click menu actions relayed from the background
- *   - Best-effort click YouTube's native "Don't recommend channel"
- *
- * State lives in browser.storage.local under the key "data" and is
- * shared with the popup and options pages. Changes there flow back
- * here via storage.onChanged.
- * ================================================================== */
+// YouTube content script: filters tiles (Shorts, watched, blocked videos, channels, keywords, clutter) and adds
+// the player tools. State is the shared storage.local "data" record; changes arrive through storage.onChanged.
 (function () {
     'use strict';
 
@@ -21,20 +7,15 @@
     const STORAGE_KEY = 'data';
     const LEGACY_HIDDEN_KEY = 'ytShortsBlocker_manuallyHiddenIds';
     const LEGACY_DONE_KEY = 'ytbLegacyImported';
-    // In a private window nothing is recorded by itself: no watched videos, no
-    // visited channels, no speeds. What the user asks for there (a block, a
-    // hidden video) is kept, like a bookmark.
+    // Private windows record nothing by themselves (watched videos, channels, speeds); what the user asks for there
+    // is kept.
     const PRIVATE = !!(api.extension && api.extension.inIncognitoContext);
 
-    // Persistent watched-video database (src/watched-db.js runs first in the
-    // same content-script scope). All watched-history storage goes through it.
+    // Watched-video database: src/watched-db.js runs first in this scope.
     const WatchedDB = ((typeof self !== 'undefined') ? self : window).YTBWatchedDB || null;
 
-    // When the extension updates in place, Firefox orphans the old content
-    // script: its DOM listeners keep firing but its storage/API access is
-    // dead. Every marker we leave on DOM nodes is therefore tagged with this
-    // per-load id so a fresh instance re-wires instead of trusting stale
-    // flags, and a takeover event tells older instances to stand down.
+    // Takeover guard: after an in-place update the old copy keeps its DOM listeners but loses the APIs. DOM markers
+    // carry this per-load id, and the takeover event retires older copies.
     const INSTANCE_ID = Math.random().toString(36).slice(2);
     const TAKEOVER_EVENT = 'ytb-instance-takeover';
     let retired = false;
@@ -44,8 +25,7 @@
         blockShorts: true,
         hideWatched: true,
         watchedThreshold: 90,
-        // Per-surface scope for watched-hiding. Playlists default OFF because
-        // seeing progress in Watch Later / playlists is usually the point.
+        // Playlists are off by default: progress is the point there.
         watchedHome: true,
         watchedSubs: true,
         watchedSearch: true,
@@ -112,12 +92,9 @@
         settings: Object.assign({}, DEFAULT_SETTINGS)
     };
     let settings = Object.assign({}, DEFAULT_SETTINGS);
-    // A playback profile's volume boost: session-scoped, so it outlives storage
-    // reloads of `settings` but is never saved (see onPlaybackProfile).
+    // A playback profile's boost: kept across storage reloads, never saved (see onPlaybackProfile).
     let profileVolumeBoost = null;
-    // Hidden-video details (title, channel, thumbnail for the options page)
-    // live in their own storage key and are never read here, so changes queue
-    // up and the next saveOnly() applies them to the stored copy.
+    // Hidden-video details live in their own key and are never read here: changes queue for the next saveOnly().
     let pendingHiddenMeta = new Map();   // video id -> details, or null to forget
     let clearHiddenMeta = false;
     let sharedInputActionsEnabled = false;
@@ -153,9 +130,8 @@
     const FILTER_PENDING_CLASS = 'ytb-filter-pending';
     const FILTER_BOOT_FAIL_OPEN_MS = 3000;
 
-    // Start the gate before the first asynchronous storage read. content.css is
-    // already present (manifest content-script CSS loads first), so YouTube
-    // cannot paint an unclassified card while settings/history are loading.
+    // Anti-flash gate: starts before the first storage read. content.css is already in, so no unclassified card
+    // paints.
     function beginFilterBoot() {
         const root = document.documentElement;
         if (!root) return;
@@ -179,8 +155,7 @@
         }
     }
 
-    // Remove the previous implementation's expensive :has() stylesheet and
-    // survivor markers during same-DOM extension updates.
+    // Drop the old :has() stylesheet and markers left by a previous version in the same DOM.
     function cleanupLegacyAntiflash() {
         const style = document.getElementById('ytb-antiflash-style');
         if (style) style.remove();
@@ -191,9 +166,7 @@
     cleanupLegacyAntiflash();
     beginFilterBoot();
 
-    /* ------------------------------------------------------------------
-     * Selectors (shared by removal passes)
-     * ------------------------------------------------------------------ */
+    // Selectors (shared by removal passes)
     const INNER_CONTAINERS = [
         'ytd-rich-item-renderer',
         'ytd-video-renderer',
@@ -251,8 +224,7 @@
 
     const PROGRESS_SELECTORS = [
         'ytd-thumbnail-overlay-resume-playback-renderer #progress',
-        // Structural fallback: the fill is a width-styled child of the resume
-        // overlay regardless of its (obfuscated) class name.
+        // Structural fallback: the width-styled child of the resume overlay, whatever its class.
         'ytd-thumbnail-overlay-resume-playback-renderer [style*="width"]',
         '#progress[style*="width"]',
         '.ytThumbnailOverlayProgressBarHostWatchedProgressBarSegment',
@@ -271,8 +243,7 @@
             .map(selector => selector + ' [style*="width"]')
             .join(',');
 
-    // Crisis help and the information panels under a topic are not promos:
-    // nothing here hides them, nor a section of Home that holds one.
+    // Crisis help and topic information panels are not promos: never hidden, nor a Home section holding one.
     const HELP_PANELS = 'ytd-emergency-onebox-renderer, ytd-clarification-renderer';
 
     const NON_VIDEO_CARDS = [
@@ -289,10 +260,7 @@
         'ytm-statement-banner-renderer'
     ].join(',');
 
-    // Search results group Shorts in a generic grid-shelf-view-model (a "Shorts"
-    // section header, the Shorts lockups, then a "Show more" button; verified
-    // live 2026-10). The element is not Shorts-specific, so a shelf only counts
-    // once it holds Shorts.
+    // Search groups Shorts in a generic grid-shelf-view-model, so a shelf only counts once it holds Shorts.
     const GRID_SHELF = 'grid-shelf-view-model';
     const GRID_SHELF_SHORTS = [
         'ytm-shorts-lockup-view-model',
@@ -315,10 +283,8 @@
         NON_VIDEO_CARDS
     ].join(',');
 
-    // Members-only tiles. The classic desktop badge carries a language-
-    // independent class; the newer view-model lockups and m.youtube.com only
-    // expose the label text, so those hosts are matched against the badge
-    // label in YouTube's most common UI languages (same approach as DNR_TEXTS).
+    // Members-only: the classic badge has a language-independent class; view-model lockups and m.youtube.com only
+    // show the label, matched in the common UI languages (as DNR_TEXTS).
     const MEMBERS_BADGE_CLASS_SEL = '.badge-style-type-members-only';
     const MEMBERS_BADGE_TEXT_HOSTS = [
         'ytd-badge-supported-renderer',
@@ -353,20 +319,10 @@
         return MEMBERS_TEXTS.some(s => t.includes(s));
     }
 
-    // Paid / rental tiles. YouTube tags monetised videos with a <badge-shape>
-    // carrying the language-independent class ytBadgeShapeCommerce; the label
-    // text (mirrored in aria-label) says HOW it's monetised. We hide the ones
-    // that cost money (Pay to watch / Buy or rent / Buy) but deliberately leave
-    // "Free with ads" — that content is free. Matching the paid labels (rather
-    // than the class minus free) means an unlisted-language free badge is never
-    // hidden by mistake; a paid tile in an unlisted language is only missed.
-    // Language coverage mirrors MEMBERS_TEXTS; the free list is checked first,
-    // so its entries can be short stems ("gratis", "無料") without risk.
-    // Besides buy/rent wording, YouTube also uses a bare "paid" badge (seen
-    // live 2026-07 on the de storefront as "Kostenpflichtig" next to "Kaufen
-    // oder ausleihen"), so each language lists its generic "paid" term too.
-    // The "płatn"/"платн" stems are substrings of the free words "bezpłatne"/
-    // "бесплатно"; the free-list-first check is what keeps those visible.
+    // Paid tiles carry <badge-shape class=ytBadgeShapeCommerce>; its label says how. "Free with ads" stays. Paid
+    // labels are matched (not "commerce minus free"), so a free badge in an unlisted language is never hidden. Each
+    // language also lists its bare "paid" word (de: "Kostenpflichtig"). The free list is checked first, which keeps
+    // "bezpłatne"/"бесплатно" visible although they contain "płatn"/"платн".
     const PAID_BADGE_SEL = 'badge-shape.ytBadgeShapeCommerce';
     const FILTER_DETAIL_PROGRESS_HOSTS = [
         'ytd-thumbnail-overlay-resume-playback-renderer',
@@ -442,8 +398,7 @@
         }
     `;
 
-    // Hide the related-sidebar infinite-scroll spinner. visibility:hidden keeps
-    // the element's box so it still triggers loading of more recommendations.
+    // visibility:hidden keeps the spinner's box, so it still triggers loading more suggestions.
     const SPINNER_CSS = `
         ytd-watch-next-secondary-results-renderer tp-yt-paper-spinner,
         ytd-watch-next-secondary-results-renderer tp-yt-paper-spinner-lite,
@@ -457,10 +412,7 @@
         }
     `;
 
-    // Remove the in-player suggested-video embeds: the end-screen "video wall"
-    // shown when a video finishes (classic .html5-endscreen and the newer
-    // .ytp-fullscreen-grid / .ytp-modern-videowall-still layout), plus the
-    // pause-screen suggestions.
+    // In-player suggestions: the end-screen video wall (classic and modern layouts) and the pause-screen ones.
     const ENDSCREEN_CSS = `
         .html5-endscreen,
         .ytp-endscreen-content,
@@ -473,12 +425,13 @@
         }
     `;
 
-    /* ==================================================================
-     * 0. State load / save / derive
-     * ================================================================== */
+    // 0. State load / save / derive
+    // As YTB.cleanKeywords: a pattern over MAX_KEYWORD is left out whole.
+    const MAX_KEYWORD = 2000;
     function cleanList(arr) {
         return Array.isArray(arr)
-            ? [...new Set(arr.filter(k => typeof k === 'string' && k.trim()).map(k => k.trim()))]
+            ? [...new Set(arr.filter(k => typeof k === 'string').map(k => k.trim())
+                .filter(k => k && k.length <= MAX_KEYWORD))]
             : [];
     }
 
@@ -509,8 +462,7 @@
         };
     }
 
-    // Keywords are plain case-insensitive substrings, or /pattern/flags for
-    // regex power users. A bad regex falls back to substring matching.
+    // Keywords: case-insensitive substrings, or /pattern/flags. A bad regex falls back to a substring.
     function compileMatcherList(list) {
         const out = [];
         for (const k of list) {
@@ -544,9 +496,8 @@
             YTBFeatures.normalizeInputBindings(state.inputBindings).youtube.enabled;
         compileKeywords();
 
-        // Only tile-affecting state invalidates the card cache. Player/chat
-        // settings share the same storage record and should not make a 500-card
-        // channel reclassify.
+        // Only tile-affecting state invalidates the card cache; player and chat settings must not reclassify every
+        // card.
         const nextFilterSignature = JSON.stringify({
             hiddenVideoIds: state.hiddenVideoIds,
             blockedChannels: state.blockedChannels,
@@ -592,10 +543,8 @@
 
         if (!shouldGateNewTiles()) endFilterBoot();
 
-        // Category toggles may have changed. Invalidate only category-dependent
-        // thumbnail results, and tag watch-page requests with the new generation.
-        // Other categories need another lookup. Any other change keeps the
-        // segments: they hold the user's "Unskip".
+        // A category change needs another SponsorBlock lookup (new generation); other changes keep the segments and
+        // their "Unskip".
         const generationBefore = sbCategoryGeneration;
         refreshSbCategoryGeneration();
         if (sbCategoryGeneration !== generationBefore) {
@@ -613,8 +562,7 @@
         return saveOnly();
     }
 
-    // False until the stored record has been read. What this page holds before
-    // that is empty, and must not be written over the user's lists.
+    // False until the stored record has been read: an empty page state must not overwrite the user's lists.
     let stateLoaded = false;
 
     async function readStored() {
@@ -628,8 +576,7 @@
         }
     }
 
-    // The read at page start failed: take the record as it is stored now, with
-    // the videos and channels hidden here since on top.
+    // The first read failed: take the stored record, with what was hidden here since on top.
     function adoptStored(full) {
         const own = state;
         state = normalize(full);
@@ -643,15 +590,21 @@
         rebuildDerived();
     }
 
-    // Persist without re-running the full pass (used by enrichment inside
-    // runAll). Load-merge-save: this script only owns the YouTube fields, so
-    // pull the full record first rather than clobbering the Twitch lists.
-    // Writes run one at a time: each loads the stored record first, so two at
-    // once could drop each other's queued hidden-video details.
+    // Load-merge-save: this script owns the YouTube fields only, so it rewrites those inside the full stored record.
+    // Writes run one at a time, so two cannot drop each other's queued hidden-video details.
     let saveChain = Promise.resolve();
     function saveOnly() {
         saveChain = saveChain.then(writeState);
         return saveChain;
+    }
+
+    // Enrichment runs inside the synchronous runAll: one queued write covers a pass. The flag drops when that write
+    // starts.
+    let enrichSaveQueued = false;
+    function saveEnrichment() {
+        if (enrichSaveQueued) return;
+        enrichSaveQueued = true;
+        saveChain = saveChain.then(() => { enrichSaveQueued = false; return writeState(); });
     }
 
     // Resolves to true once the record is stored.
@@ -706,8 +659,8 @@
         }
     }
 
-    // Once per site: with every page load the videos shown again since would
-    // go back into hiding. The old list itself stays where it is.
+    // Once per site, then a marker: else every load would hide again what was shown since. The old list stays where
+    // it is.
     async function migrateLegacyLocalStorage() {
         try {
             const raw = window.localStorage.getItem(LEGACY_HIDDEN_KEY);
@@ -721,9 +674,7 @@
         } catch (e) { /* no such list, or no storage on this page */ }
     }
 
-    /* ==================================================================
-     * 1. Shorts CSS toggle
-     * ================================================================== */
+    // 1. Shorts CSS toggle
     function applyShortsCss(on) {
         let s = document.getElementById('ytb-shorts-style');
         if (on) {
@@ -766,9 +717,7 @@
         }
     }
 
-    /* ==================================================================
-     * 2. Redirect /shorts/<id> -> /watch?v=<id>
-     * ================================================================== */
+    // 2. Redirect /shorts/<id> -> /watch?v=<id>
     function redirectShortsUrl() {
         if (retired || !settings.enabled || !settings.blockShorts) return;
         if (location.pathname.startsWith('/shorts/')) {
@@ -782,9 +731,7 @@
         }
     }
 
-    /* ==================================================================
-     * 3. Tile helpers
-     * ================================================================== */
+    // 3. Tile helpers
     function canonicalTile(tile) {
         if (!tile || !tile.closest) return null;
         let target = tile.matches && tile.matches(INNER_CONTAINERS)
@@ -829,8 +776,7 @@
         tileCache = new WeakMap();
     }
 
-    // Used by undo and the master switch. The next pass computes every card's
-    // current reason again, so settings changes cannot strand stale hidden cards.
+    // The next pass recomputes every card's reason, so a settings change cannot strand a hidden card.
     function unhideAll() {
         resetTileFiltering();
     }
@@ -854,8 +800,7 @@
         return m ? m[1] : null;
     }
 
-    // The handle in "/@name", as an address or a link has it. It can hold the
-    // letters of any script, and then a link carries it percent-encoded.
+    // The handle in "/@name"; any script, percent-encoded in links.
     function handleFrom(url) {
         const m = String(url || '').match(/\/@([^\/?#\s]+)/);
         if (!m) return '';
@@ -871,8 +816,7 @@
                null;
     }
 
-    // A playlist or a Mix. Its link opens the first video, so that video's
-    // history says nothing about the tile.
+    // A playlist or a Mix. Its link opens the first video, so that video's history says nothing about the tile.
     function isCollectionTile(tile) {
         if (tile.matches('ytd-playlist-video-renderer, ytm-playlist-video-renderer')) return false;
         return tile.matches(COLLECTION_RENDERERS) ||
@@ -890,10 +834,8 @@
             ? { channels: [], membersOnly: false } : YTBFeatures.tileFacts(tile);
     }
 
-    // Merge channel identifiers found across every channel-ish anchor in a tile
-    // with what the data behind it knows. A collaboration counts as its
-    // uploader's video: the tile names it "A and B", or links nobody at all.
-    // Whoever else takes part is in `others`.
+    // Channel identity of a tile, from its links and the data behind it. A collaboration counts as its uploader's
+    // video; the others are in `others`.
     function getChannelInfoFromNode(node) {
         if (!node) return null;
         let handle = '', channelId = '', name = '', labels = 0, others = [];
@@ -911,8 +853,7 @@
             if (t) labels++;
             if (t && !name) name = t;
         }
-        // A playlist on its channel's page links the channel once, under the
-        // word "Playlist" (verified live 2026-12-23): that is not its name.
+        // A playlist on its channel's page links the channel once, under the word "Playlist": that is not its name.
         if (labels === 1 && isCollectionTile(node)) name = '';
         // A Mix belongs to nobody. Its first text is a list of artists.
         else if (!labels && node.querySelector('a[href*="start_radio=1"]')) name = '';
@@ -926,8 +867,7 @@
                 name = (!rest.length && name) || uploader.name;
                 others = rest;
             }
-            // Newer lockup tiles render the channel name as plain text (no link),
-            // so fall back to reading it from the byline element.
+            // Newer lockups show the channel as plain text.
             if (!name) name = getChannelNameFromTile(node);
         }
         if (!handle && !channelId && !name) return null;
@@ -938,9 +878,7 @@
         return (s || '').replace(/\s+/g, ' ').trim();
     }
 
-    // Looks like a view-count / date / metadata line rather than a channel name.
-    // Covers English plus the most common YouTube UI languages, and a generic
-    // "mostly digits/punctuation" check (durations, counts) for the rest.
+    // A views/date/metadata line rather than a channel name: common UI languages, plus mostly digits and punctuation.
     const STATS_WORDS = new RegExp([
         // en
         '\\bviews?\\b', 'watching', '\\bago\\b', 'streamed', 'premier', 'subscribers?',
@@ -972,17 +910,12 @@
         return /^[\d\s.,:%kmb·•]+$/i.test(t) || STATS_WORDS.test(t);  // "1.2M", "12:34", "437,921"
     }
 
-    // Lockup title elements, minus the metadata host: on compact (sidebar)
-    // lockups the host itself carries ytLockupMetadataViewModelTitleMaxLines3,
-    // and its text is title + channel + views + age (verified live 2026-10).
+    // Lockup titles minus the metadata host, whose text on compact lockups is title + channel + views + age.
     const LOCKUP_TITLE_LINK = 'a[class*="lockupMetadataViewModelTitle" i]';
     const LOCKUP_TITLE_ANY = '[class*="lockupMetadataViewModelTitle" i]' +
         ':not(yt-lockup-metadata-view-model)';
 
-    // Video title from a tile, for keyword blocking. Queried in priority tiers
-    // (querySelector returns document order, not selector order): the classic
-    // renderers, the lockup heading's title attribute, the lockup title link,
-    // then any heading.
+    // Tile title for keywords, in priority tiers (querySelector returns document order, not selector order).
     const TITLE_TIERS = [
         '#video-title, a#video-title-link',
         'h3[title]',
@@ -1001,9 +934,7 @@
         return '';
     }
 
-    // Channel display name from a tile's byline when it isn't a link. Covers the
-    // classic ytd-channel-name renderers and the newer view-model lockups, where
-    // the channel is the first metadata row of plain text.
+    // Channel name from a byline that is not a link: classic renderers, or the first plain metadata row of a lockup.
     function getChannelNameFromTile(node) {
         const direct = node.querySelector(
             'ytd-channel-name #text, ytd-channel-name yt-formatted-string, ' +
@@ -1014,19 +945,13 @@
             const t = cleanText(direct.textContent);
             if (t) return t;
         }
-        // View-model lockups render the channel as the first of several plain
-        // <span> metadata texts (channel, then "N views", "•", date). The class
-        // is camelCase (ytContentMetadataViewModelMetadataText), so match it
-        // case-insensitively and take the first span that isn't a stats line.
+        // The first metadata span that is not a stats line (class matched case-insensitively).
         const rows = node.querySelectorAll(
             '[class*="MetadataText" i], ' +
             '[class*="metadata-row" i], ' +
             '[class*="metadata-text" i]'
         );
-        // The tiles on a channel's own page name no channel: their first text is
-        // a view count or an age, in the words of any language ("74만", "vor 15
-        // Std.", verified live 2026-12-23 in nine of them). Another channel's
-        // video there has a link, or its name in a row of its own.
+        // Tiles on a channel's own page name no channel: their first text is views or age, in any language.
         if (curChannelInfo && !hasBylineRow(node)) return '';
         for (const r of rows) {
             const t = cleanText(r.textContent);
@@ -1058,14 +983,8 @@
         };
     }
 
-    // When sitting on a channel's own page, read its identity from the page.
-    // The URL identifies most channel pages (/@handle, /channel/UC, /c/,
-    // /user/); bare legacy custom URLs (/linustechtips) are recognised by the
-    // VISIBLE channel browse instead. The canonical link gives the UC id, and
-    // the header gives the @handle + display name.
-    // "@handle" has an element of its own in the header. The row's joint text
-    // is no use: the numbers follow without a space ("@LinusTechTips17M8K",
-    // verified live 2026-12-23).
+    // Identity of the channel page from the URL (/@handle, /channel/UC, /c/, /user/), or for bare legacy URLs from the
+    // visible channel browse. The canonical link gives the UC id; the header has its own @handle element.
     function handleInHeader(header) {
         const link = header.querySelector('a[href^="/@"]');
         if (link) return handleFrom(link.getAttribute('href'));
@@ -1081,12 +1000,7 @@
     }
 
     function getChannelInfoFromChannelPage() {
-        // A hidden channel browse is NOT evidence of a channel page: YouTube's
-        // SPA keeps the previous browse page (complete with the old channel's
-        // header and a channel canonical link) hidden in the DOM on watch
-        // pages, so a document-wide probe keeps reporting the last visited
-        // channel long after leaving it and every watched video on other
-        // surfaces gets credited to that channel's tally.
+        // A hidden browse is no evidence: YouTube keeps the previous channel page hidden in the DOM on watch pages.
         const path = location.pathname;
         const urlHandle = path.startsWith('/@') ? handleFrom(path) : '';
         const urlChannelId = (path.match(/^\/channel\/(UC[\w-]+)/) || [])[1] || '';
@@ -1096,16 +1010,12 @@
             return null;
         }
 
-        // Scope DOM reads to the visible channel browse: a hidden cached
-        // copy may describe a different channel. ytm swaps page content
-        // instead of caching it, so the whole document is safe there. With
-        // neither (mid-navigation on desktop) trust only the URL identity.
+        // Read only the visible browse (a hidden copy may be another channel). m.youtube.com replaces content, so the
+        // document is fine there.
         const scope = browse || (document.querySelector('ytm-app') ? document : null);
         let handle = urlHandle, channelId = urlChannelId, name = '';
-        // Mid-navigation the visible browse, its header, and the canonical
-        // link can all still describe the page we came FROM while the URL is
-        // already the new channel. Scrape (and later, attribute videos) only
-        // once the rendered page demonstrably belongs to the URL's channel.
+        // Mid-navigation the browse may still show the previous channel: scrape and attribute only once it matches
+        // the URL.
         let confirmed = false;
         if (scope) {
             const header = scope.querySelector(
@@ -1121,8 +1031,7 @@
             } else if (urlChannelId) {
                 confirmed = canonHref.includes(urlChannelId);
             } else {
-                // Legacy /c/, /user/, or bare custom URL: no URL identity to
-                // check against; the rendered header is the only source.
+                // Legacy URL: nothing to check against, the header is the only source.
                 confirmed = !!headerHandle;
             }
             if (confirmed) {
@@ -1144,10 +1053,8 @@
         return { handle, channelId, name, confirmed, browse: browse || null };
     }
 
-    // The channel of the video on a watch page. The player knows it first, and
-    // in cases where the page doesn't say; the page has the name in the user's
-    // language. `sure`: about the video in the address, and no longer about the
-    // one before it.
+    // Owner of the watch-page video. The player knows it first; the page has the name in the user's language. `sure`:
+    // about this video, not the previous one.
     function getWatchPageOwnerInfo() {
         const shown = getShownOwnerInfo();
         const known = YTBFeatures.playerOwner(watchVideoId());
@@ -1156,10 +1063,8 @@
         return Object.assign(known, { sure: true });
     }
 
-    // Read it from the owner/uploader byline. Capture the handle/ID from any
-    // owner link AND the display name from the channel name text (the first link
-    // is often the text-less avatar), so name-only blocks still match. Falls
-    // back to microdata early in the page lifecycle.
+    // From the owner byline: handle or ID from any owner link, name from the name text (the first link is often the
+    // avatar). Microdata early on.
     function getShownOwnerInfo() {
         const owner = document.querySelector('ytd-video-owner-renderer, ytm-slim-owner-renderer, #owner');
         if (owner) {
@@ -1185,10 +1090,8 @@
             }
             if (handle || channelId || name) return { handle, channelId, name };
         }
-        // Written into the page for the video it was loaded with, and not
-        // updated by YouTube's own navigation. A collaboration has no link in
-        // its owner line, so it would get the first video's channel (verified
-        // live 2026-12-23).
+        // Written for the video the page loaded with and not updated on navigation: a collaboration (no owner link)
+        // would get the first video's channel.
         const loaded = document.querySelector('meta[itemprop="identifier"]');
         if (loaded && onWatchPage() &&
             loaded.getAttribute('content') !== watchVideoId()) return null;
@@ -1207,9 +1110,8 @@
         return null;
     }
 
-    // Both carry the same kind of identity and it differs: two channels, even
-    // when they share a display name. A handle saved before 4.9.0 can end where
-    // its first letter outside a-z was, so such a stump proves nothing.
+    // Same kind of identity, different values: two channels, even with one display name. A handle saved before 4.9.0
+    // may be cut, so a stump proves nothing.
     function knownDifferent(a, b) {
         if (a.channelId && b.channelId) return a.channelId !== b.channelId;
         if (!a.handle || !b.handle) return false;
@@ -1219,9 +1121,7 @@
             !(long.startsWith(short) && /^[^\w.\-]/.test(long.slice(short.length)));
     }
 
-    // A handle is usually the display name without spaces
-    // ("Linus Tech Tips" -> "linustechtips"). It stands in for the handle on
-    // tiles that show the name only.
+    // A handle is usually the name without spaces; it stands in on tiles that show the name only.
     function compactName(info) {
         const compact = info.handle || !info.name ? '' : info.name.toLowerCase().replace(/\s+/g, '');
         return compact.length >= 5 ? compact : '';
@@ -1271,27 +1171,7 @@
         return false;
     }
 
-    /* ==================================================================
-     * 4. Removal passes
-     * ================================================================== */
-    function flattenRows() {
-        document.querySelectorAll('ytd-rich-grid-renderer').forEach(grid => {
-            const outerContents = grid.querySelector(':scope > #contents');
-            if (!outerContents) return;
-            grid.querySelectorAll(':scope > #contents > ytd-rich-grid-row').forEach(row => {
-                const rowContents = row.querySelector(':scope > #contents');
-                if (!rowContents) {
-                    if (!row.children.length) row.remove();
-                    return;
-                }
-                while (rowContents.firstChild) {
-                    outerContents.insertBefore(rowContents.firstChild, row);
-                }
-                row.remove();
-            });
-        });
-    }
-
+    // 4. Removal passes
     function hideEl(el) {
         if (el && !el.classList.contains('ytb-removed')) el.classList.add('ytb-removed');
     }
@@ -1301,8 +1181,7 @@
         else hideEl(section);
     }
 
-    // Rich sections (Shorts shelves, news, "Trending", topic rows). Hidden when
-    // blocking Shorts (historic behaviour) or via the dedicated toggle.
+    // Rich sections (Shorts shelves, news, topic rows): hidden with Shorts blocking or their own toggle.
     function removeRichSections() {
         document.querySelectorAll('ytd-rich-grid-renderer').forEach(grid => {
             grid.querySelectorAll(':scope > #contents > ytd-rich-section-renderer')
@@ -1340,9 +1219,7 @@
         if (cell) cell.dataset.ytbPromo = '1';
     }
 
-    // Mixes (auto-generated radio) and playlist tiles in feeds. Skipped on
-    // playlist-y pages so the playlist you're actually viewing survives, and
-    // never applied to the watch-page queue panel (its rows aren't tiles).
+    // Mixes and playlist tiles: not on playlist pages, and never the watch-page queue (its rows are not tiles).
     function removeMixesAndPlaylists() {
         if (settings.hideMixes) {
             document.querySelectorAll('a[href*="list=RD"], a[href*="start_radio=1"]').forEach(a => {
@@ -1361,9 +1238,7 @@
         }
     }
 
-    // Members-only videos, matched by their thumbnail/metadata badge. The
-    // badge elements are few, so scanning them and walking up with closest()
-    // is cheap (same pattern as the watched-progress passes).
+    // Badges are few: scan them and walk up with closest().
     function removeMembersOnly() {
         document.querySelectorAll(MEMBERS_BADGE_CLASS_SEL).forEach(badge => {
             if (badge.closest('.ytb-removed')) return;   // tile already hidden
@@ -1376,8 +1251,7 @@
         });
     }
 
-    // Paid / rental videos, matched by their commerce badge. Mirrors the
-    // members-only pass: scan the badges, skip free-with-ads, hide the tile.
+    // As members-only: scan commerce badges, skip free-with-ads, hide the tile.
     function removePaidVideos() {
         document.querySelectorAll(PAID_BADGE_SEL).forEach(badge => {
             if (badge.closest('.ytb-removed')) return;   // tile already hidden
@@ -1386,8 +1260,7 @@
         });
     }
 
-    // The user's own lists of videos: there is a reason to look at a watched
-    // one there, and no setting names these pages.
+    // The user's own lists: a watched video has a reason to be there.
     function onOwnVideosPage() {
         return /^\/feed\/(history|you|library|playlists|downloads)(\/|$)/.test(location.pathname);
     }
@@ -1407,24 +1280,10 @@
         return key === null ? true : !!settings[key];
     }
 
-    // Record a tile YouTube's progress bar reports as watched into the local
-    // database (migration: newly-detected watched videos are remembered so we
-    // still hide them once YouTube inevitably drops the bar), and attribute it
-    // to the current channel page for the "Watched X/Y" badge.
-    // The channel a tile on the current channel page counts toward, or null.
-    // A tile carrying a different channel's byline is never credited to the
-    // page (home-tab shelves and featured playlists can surface other
-    // channels' videos). Byline-less tiles (the Videos-tab grid) are the page
-    // channel's own uploads, but only when:
-    //   - the page identity is confirmed (header matches the URL), and
-    //   - the tile lives inside that channel's visible browse (the SPA keeps
-    //     other channels' cached pages hidden in the DOM with their
-    //     byline-less grids intact), and
-    //   - the caller established the tile is not a carry-over: on a
-    //     channel-to-channel navigation the header confirms seconds before
-    //     the reused grid restamps, so the previous channel's tiles sit
-    //     inside the CONFIRMED browse until their data arrives (verified
-    //     live: ~3s of stale tiles under the new channel's header).
+    // Progress-bar watched tiles go into the database (YouTube drops the bar later) and are credited to the current
+    // channel page for "Watched X/Y". A tile with another channel's byline never counts. Byline-less tiles count only
+    // when the page identity is confirmed, the tile sits in that channel's visible browse, and it is no carry-over:
+    // after a channel-to-channel navigation the header confirms about 3 s before the reused grid restamps.
     function attributionChannel(tile, bylinelessEligible) {
         if (!curChannelInfo || !curChannelInfo.confirmed || !tile) return null;
         const own = getChannelInfoFromNode(tile);
@@ -1443,8 +1302,7 @@
         const id = getVideoIdFromNode(tile);
         if (!id) return;
         const chan = attributionChannel(tile, attrEligible);
-        // A video the user manually hid stays categorized as hidden, even if it
-        // still shows a progress bar — the explicit hide wins over the tally.
+        // An explicit hide wins over the progress bar.
         if (hiddenSet.has(id)) {
             if (chan) WatchedDB.recordChannelHidden(chan, id);
             return;
@@ -1484,26 +1342,21 @@
         });
         for (const [tile, pct] of percentages) {
             if (pct < settings.watchedThreshold || isCollectionTile(tile)) continue;
-            // Record globally but never attribute from this pass: it has no
-            // carry-over knowledge. The classify pass re-runs right after
-            // (markWatched bumps the revision) and attributes safely.
+            // Recorded, never attributed here (no carry-over knowledge); the classify pass runs right after and
+            // attributes.
             markTileWatched(tile, false);
             if (hide) removeTile(tile, 'watched-progress');
         }
     }
 
-    // Where videos are offered, as opposed to looked up: a channel's own page,
-    // a playlist and the user's lists stay complete.
+    // Where videos are offered, not looked up: channel pages, playlists and the user's lists stay complete.
     function onFeedPage() {
         const p = location.pathname;
         return p === '/' || onWatchPage() || p.startsWith('/results') ||
             (p.startsWith('/feed/') && !onOwnVideosPage());
     }
 
-    // What a tile says about its video's time: live now, still to come, or how
-    // many seconds it runs. YouTube tells the three apart by class and by what
-    // is in the badge, not by words, so this holds in every language (verified
-    // live 2026-12-23 in thirteen, "1:01:27" and "1.01.27").
+    // Live, upcoming, or length in seconds: told apart by class and badge content, not words, so any language works.
     function tileTime(tile) {
         for (const badge of tile.querySelectorAll('badge-shape')) {
             const kind = badge.getAttribute('class') || '';
@@ -1535,24 +1388,20 @@
             !location.pathname.startsWith('/playlist') &&
             !location.pathname.startsWith('/feed/');
         return {
-            // Per-surface watched rules and channel attribution can change on
-            // SPA navigation even when YouTube reuses the exact same card node.
+            // Per-surface rules and attribution change with navigation even on a reused card node.
             version: configVersion + ':' +
                 (WatchedDB && WatchedDB.revision ? WatchedDB.revision() : 0) +
                 ':' + location.pathname + ':' +
                 (curChannelInfo
                     ? (curChannelInfo.handle || curChannelInfo.channelId || curChannelInfo.name || '') +
-                      // Attribution is a classification side-effect; cards
-                      // cached while the page was unconfirmed must be
-                      // re-evaluated once the header confirms the channel.
+                      // Cards cached while the page was unconfirmed are re-evaluated once it is confirmed.
                       (curChannelInfo.confirmed ? ':y' : ':n')
                     : ''),
             checkWatched,
             checkChannels: state.blockedChannels.length > 0,
             checkKeywords: keywordMatchers.length > 0,
             attributeChannel: !!(WatchedDB && curChannelInfo) && !PRIVATE,
-            // Identity key byline-less attribution is stamped with; empty
-            // while the page identity is unconfirmed.
+            // Identity key byline-less attribution is stamped with; empty while the page identity is unconfirmed.
             attrKey: (WatchedDB && curChannelInfo && curChannelInfo.confirmed)
                 ? (curChannelInfo.handle || curChannelInfo.channelId || curChannelInfo.name || '')
                 : '',
@@ -1581,8 +1430,7 @@
         for (const badge of tile.querySelectorAll(MEMBERS_BADGE_TEXT_HOSTS)) {
             if (isMembersText(badge.textContent)) return true;
         }
-        // In a language that isn't listed: the badge looks like a paid one, and
-        // the data behind the tile says which it is.
+        // Unlisted language: the badge looks paid, and the tile's data says which.
         return !!tile.querySelector(PAID_BADGE_SEL) && factsOf(tile).membersOnly;
     }
 
@@ -1649,8 +1497,7 @@
 
         if (ctx.checkChannels) {
             const channel = getChannelInfoFromNode(tile);
-            // No name on a filled-in tile of the channel's own page is final;
-            // anywhere else the name is still on its way.
+            // A missing name is final on a filled-in tile of the channel's own page; elsewhere it is still coming.
             if (!channel) cacheable = cacheable && !!attributionChannel(tile, attrEligible) && hasStatsText(tile);
             else if (tileMatchesBlockedChannel(channel)) {
                 if (blockedIndex.nameless && channel.name) learnedChannels.push(channel);
@@ -1678,8 +1525,7 @@
         const previous = tileCache.get(target);
         if (!force && previous &&
             previous.version === ctx.version && previous.videoId === id) {
-            // YouTube occasionally strips classes while reusing the same card.
-            // Keep the cached decision cheap, but repair the managed DOM state.
+            // YouTube sometimes strips classes on a reused card: keep the cached decision, repair the DOM state.
             if (previous.reason &&
                 (!target.classList.contains('ytb-removed') ||
                  target.dataset.ytbFilterReason !== previous.reason)) {
@@ -1691,19 +1537,14 @@
             return;
         }
 
-        // YouTube recycles renderer elements. A managed reason belongs to the
-        // old video, not to the DOM node, so identity changes are reclassified.
+        // YouTube recycles renderers: a reason belongs to the video, so an identity change reclassifies.
         if (previous && previous.videoId !== id && target.dataset.ytbFilterReason) {
             target.classList.remove('ytb-removed');
             delete target.dataset.ytbFilterReason;
         }
 
-        // Byline-less channel attribution is allowed only for cards that are
-        // NOT carried over from a previous page: brand-new elements, cards
-        // restamped with a different video since last seen, or cards last
-        // seen under this same channel. A card still holding the same video
-        // it had under another page's context is the old page's content
-        // lingering in a reused grid.
+        // Byline-less attribution only for cards that are no carry-over: new elements, cards restamped with another
+        // video, or cards last seen under this channel.
         const attrEligible = !!ctx.attrKey &&
             (!previous || previous.videoId !== id || previous.attrKey === ctx.attrKey);
 
@@ -1724,8 +1565,8 @@
                 version: ctx.version,
                 videoId: id,
                 reason: result.reason,
-                // An ineligible card keeps the context it was last eligible
-                // under, so a later pass cannot launder it into this channel.
+                // An ineligible card keeps its last eligible context, so no later pass can launder it into this
+                // channel.
                 attrKey: attrEligible ? ctx.attrKey : (previous ? previous.attrKey : '')
             });
         } else {
@@ -1791,9 +1632,7 @@
                 continue;
             }
             record.addedNodes.forEach(node => addTileCandidates(node, tiles));
-            // A removed child can turn a recycled renderer into a new/incomplete
-            // shell. Revisit only its nearest surviving card; querying the whole
-            // parent grid here would turn a one-card append back into a full scan.
+            // A removed child can leave a new or incomplete shell: revisit its nearest card only, not the whole grid.
             addClosestTileCandidate(record.target, tiles);
         }
         return tiles;
@@ -1801,8 +1640,7 @@
 
     function processTiles(tiles, force, checkProgress) {
         const ctx = tileFilterContext();
-        // The full pass has read the progress bars and put what they said in
-        // the database, except in a private window.
+        // The full pass already read the progress bars into the database (not in a private window).
         ctx.checkProgress = checkProgress !== false || PRIVATE;
         if (!ctx.active) {
             const managed = tiles
@@ -1835,18 +1673,14 @@
         }
 
         try {
-            // MutationObserver callbacks run before the next paint. Only dirty
-            // canonical cards are classified here; slower page/player work stays
-            // in the trailing maintenance pass.
+            // Observer callbacks run before paint: only dirty cards here, the rest in the trailing pass.
             processTiles(tiles, true);
         } finally {
             tiles.forEach(tile => tile.classList.remove(FILTER_PENDING_CLASS));
         }
         return tiles;
     }
-    // The in-player end-screen "video wall" uses its own markup (not ytd-* tiles)
-    // and has no watched indicator, so apply the hidden-id and blocked-channel
-    // lists here. (Use Ctrl+right-click to hide an individual one.)
+    // The in-player video wall has its own markup and no watched marker: hidden-id and channel lists only.
     function processEndScreen() {
         if (!hiddenSet.size && !state.blockedChannels.length &&
             !document.querySelector('[data-ytb-end-hidden]')) return;
@@ -1881,9 +1715,7 @@
     const COMMENT_RENDERERS =
         'ytd-comment-view-model, ytd-comment-renderer, ytm-comment-renderer';
 
-    // Hide comments (and single replies) whose text matches the comment
-    // keyword list. Same syntax as title keywords; hidden with .ytb-removed
-    // so audit mode reveals them dimmed like everything else.
+    // Comment keyword filtering; .ytb-removed, so audit mode shows them dimmed.
     function processComments() {
         if (!commentMatchers.length || !onWatchPage()) return;
         const comments = document.querySelectorAll(COMMENT_RENDERERS);
@@ -1905,9 +1737,7 @@
         }
     }
 
-    // Comment text is frequently hydrated without inserting a new renderer.
-    // Invalidate only the affected comment cache, then let processComments skip
-    // every unchanged renderer instead of scheduling the full page pipeline.
+    // Comment text often hydrates without a new renderer: invalidate that comment only, skip the unchanged ones.
     function refreshMutatedComments(records) {
         if (!commentMatchers.length || !onWatchPage()) return;
         const dirty = new Set();
@@ -1947,10 +1777,8 @@
         return YTBFeatures.watchPageVideo(location);
     }
 
-    // "Video paused. Continue watching?" — YouTube fires this off an idle
-    // timer it keeps in the page-global `_lact` (last activity, ms). Keeping
-    // that fresh prevents the dialog outright (the YouTube NonStop trick);
-    // clicking the confirm button is the fallback if one still appears.
+    // "Continue watching?" runs off the page-global `_lact` (last activity): keeping it fresh prevents the dialog;
+    // clicking confirm is the fallback.
     const PAUSE_DIALOG_TEXTS = [
         'continue watching', 'video paused',
         'wiedergabe fortsetzen', 'video pausiert',            // de
@@ -1975,8 +1803,7 @@
                 lastLactRefresh = Date.now();
                 const pw = window.wrappedJSObject;
                 if (pw && typeof pw._lact === 'number') pw._lact = Date.now();
-                // Chromium's isolated world cannot reach the page global;
-                // page-quality.js refreshes _lact in the MAIN world.
+                // The isolated world cannot reach page globals: page-quality.js refreshes _lact in the MAIN world.
                 else window.postMessage({ type: 'ytb-lact' }, location.origin);
             }
         } catch (e) { /* page global unavailable */ }
@@ -1994,8 +1821,7 @@
         } catch (e) { /* ignore */ }
     }
 
-    // Keep YouTube's up-next autoplay toggle off. One click normally sticks
-    // for the session/account; the guard stops a click loop if it doesn't.
+    // Keep up-next autoplay off. One click normally sticks; the guard stops a click loop if not.
     let autoplayClickAt = 0;
     function enforceAutoplayOff() {
         if (!settings.ytDisableAutoplay || !onWatchPage()) return;
@@ -2022,15 +1848,8 @@
         }
     }
 
-    /* ==================================================================
-     * 4a. Watched-video database: the robust, YouTube-independent signal.
-     *   - A timeupdate hook on the main player records the video you're
-     *     watching once playback passes the threshold, so the database is
-     *     built from your actual viewing rather than the flaky progress bar.
-     *   - On a channel page, a "Watched N / total" badge shows how many of
-     *     that channel's videos are in the database (denominator scraped
-     *     from the channel header).
-     * ================================================================== */
+    // 4a. Watched-video database, independent of YouTube's progress bar: a timeupdate hook records the playing video
+    // past the threshold, and channel pages get a "Watched N / total" badge (total from the header).
     let watchedMarkedVid = null;      // last video already recorded this session
 
     function ensureWatchedHook(v) {
@@ -2043,8 +1862,7 @@
             if (!vid || vid === watchedMarkedVid || adShowing()) return;
             const dur = v.duration, cur = v.currentTime;
             if (!isFinite(dur) || dur <= 0) return;
-            // A live stream reports a finite duration and plays near its end,
-            // so it would pass any threshold: only a confirmed non-live video counts.
+            // A live stream has a finite duration and plays near its end: only a confirmed non-live video counts.
             if ((cur / dur) * 100 >= settings.watchedThreshold && livePlayerState() === false) {
                 watchedMarkedVid = vid;
                 WatchedDB.markWatched(vid);
@@ -2054,12 +1872,8 @@
         });
     }
 
-    // "513 videos" from the channel header, across the most common UI
-    // languages, plus a CJK fallback. Thousands separators (',' '.' ' ')
-    // are stripped so "1,234 videos" -> 1234; abbreviated counts
-    // ("3.2k videos", "3,2 mil videos", "1,2 Tsd. Videos") multiply out,
-    // with ',' or '.' before a multiplier read as a decimal point.
-    // Returns null if not shown.
+    // "513 videos" from the header, common UI languages plus CJK. Separators are stripped; abbreviated counts ("3.2k",
+    // "3,2 mil", "1,2 Tsd.") multiply out, ',' or '.' before a multiplier being a decimal point. Null if not shown.
     const VIDEO_COUNT_RE = /([\d][\d., \s]*?)\s*(k|m|mil|tsd\.?|тыс\.?)?\s*(?:videos?|vídeos?|vidéos?|videa|filmy|видео|βίντεο|video)(?!\p{L})/iu;
     const VIDEO_COUNT_CJK = /([\d][\d., \s]*?)\s*(万|千|만|천)?\s*(?:本の動画|個の動画|動画|部影片|個影片|个视频|部视频|视频|동영상|개의\s*동영상)/;
     const COUNT_MULTIPLIERS = {
@@ -2067,9 +1881,8 @@
         m: 1e6, '千': 1e3, '천': 1e3, '万': 1e4, '만': 1e4
     };
 
-    // Pure text half of the total scrape (separated for the tests). When the
-    // expected @handle is known and the text names a DIFFERENT handle, the
-    // row belongs to another channel (a restamping header) and is rejected.
+    // Text half of the scrape (for the tests). A row naming a different @handle belongs to another channel and is
+    // rejected.
     function parseVideoCountText(text, expectedHandle) {
         if (!text) return null;
         if (expectedHandle) {
@@ -2093,9 +1906,7 @@
     }
 
     function channelHeaderEl() {
-        // Scoped to the visible channel browse: the SPA keeps the previous
-        // channel's browse (header included) hidden in the DOM, and reading
-        // it would yield a stale video total or a badge in a hidden header.
+        // Only the visible browse: a hidden previous channel page would give a stale total.
         const browse = document.querySelector(
             'ytd-browse[page-subtype="channels"]:not([hidden])');
         const scope = browse || (document.querySelector('ytm-app') ? document : null);
@@ -2115,9 +1926,7 @@
     }
 
     function parseChannelVideoTotal() {
-        // Read the metadata row (subscribers · videos), not the whole header;
-        // the full header also carries the "Videos" tab label, which would
-        // misfire.
+        // The metadata row only: the whole header also has the "Videos" tab label.
         const header = channelHeaderMetaEl() || channelHeaderEl();
         if (!header) return null;
         const counts = [...header.querySelectorAll('[class*="MetadataText" i][aria-label]')].pop();
@@ -2125,9 +1934,7 @@
             return parseVideoCountText(header.textContent || '',
                 curChannelInfo ? curChannelInfo.handle : '');
         }
-        // Today's header shows "17M" and "8K" around an icon and has the words
-        // in the label only ("17 million subscribers, 8K videos", verified
-        // live 2026-12-23).
+        // The header shows "17M" and "8K" around an icon; the words are only in the label.
         const shown = handleInHeader(header);
         if (shown && curChannelInfo && curChannelInfo.handle &&
             shown.toLowerCase() !== curChannelInfo.handle.toLowerCase()) return null;
@@ -2140,9 +1947,7 @@
         return value != null && value < 1e6 ? value : null;     // "m" is a thousand in some languages
     }
 
-    // The metadata row itself (handle · subscribers · videos). Used as the
-    // insertion anchor so our stats line sits directly beneath it, left-aligned
-    // and in the same font, rather than being crammed into the flex row.
+    // The metadata row: our stats line goes right beneath it, aligned and in the same font.
     function channelMetaViewModel() {
         const header = channelHeaderEl();
         return (header && header.querySelector('yt-content-metadata-view-model')) || null;
@@ -2164,15 +1969,9 @@
         return span;
     }
 
-    // A "Watched N / total  ·  Hidden M" line. Watched always shows on a channel
-    // page; Hidden only when there is at least one, to avoid clutter.
-    //
-    // CRITICAL: this must be idempotent. runAll fires on every DOM mutation, and
-    // this element lives inside the observed <body> subtree, so rebuilding it
-    // unconditionally makes every render trigger another pass — a runaway loop
-    // that pins the CPU and stops YouTube from loading thumbnails. So we only
-    // touch the DOM when the values (cached in a data-* attribute the childList
-    // observer ignores) or the placement actually change.
+    // "Watched N / total · Hidden M" (Hidden only when non-zero). Idempotent on purpose: it lives in the observed body,
+    // so rebuilding it every pass would loop. The DOM is touched only when the values (in a data-* attribute) or the
+    // placement change.
     function renderChannelStats(watched, total, hidden) {
         const meta = channelMetaViewModel();
         const host = channelHeaderMetaEl();
@@ -2210,12 +2009,10 @@
     let lastChannelTotal = '';
     function updateChannelWatchBadge() {
         if (!WatchedDB || !curChannelInfo) { removeChannelBadge(); return; }
-        // Mid-navigation the visible header (and its "N videos" total) still
-        // belongs to the previous page; wait until the identity is confirmed.
+        // Mid-navigation the header may still be the previous page's: wait for a confirmed identity.
         if (!curChannelInfo.confirmed) return;
         const total = parseChannelVideoTotal();
-        // Only when the page shows another number: two tabs that disagree
-        // would otherwise correct each other for as long as both are open.
+        // Only a changed number is written, else two disagreeing tabs would correct each other forever.
         const seen = (curChannelInfo.channelId || curChannelInfo.handle || curChannelInfo.name) + '|' + total;
         if (total != null && seen !== lastChannelTotal && !PRIVATE) {
             lastChannelTotal = seen;
@@ -2225,11 +2022,8 @@
         renderChannelStats(stats.watched, stats.total != null ? stats.total : total, stats.hidden || 0);
     }
 
-    /* ==================================================================
-     * 4b. Community data (opt-in): SponsorBlock skipping, DeArrow titles/
-     * thumbnails, Return YouTube Dislike counts. All lookups go through
-     * the background script (see background.js for API/licence notes).
-     * ================================================================== */
+    // 4b. Community data (opt-in): SponsorBlock, DeArrow, Return YouTube Dislike. Lookups go through the background
+    // (API and licence notes there).
     const SB_CATEGORIES = [
         ['sponsor', 'sbSkipSponsor', 'sponsor'],
         ['selfpromo', 'sbSkipSelfpromo', 'self-promo'],
@@ -2241,8 +2035,7 @@
         ['filler', 'sbSkipFiller', 'filler']
     ];
     let sbState = { vid: null, segments: null, pending: false, generation: 0 };
-    // The background answers null when a lookup failed, and pauses that
-    // service for 60 s. Nothing is known then: ask again after the pause.
+    // Null means the lookup failed and the service pauses 60 s: ask again after that.
     const COMM_RETRY_MS = 61000;
     let sbRetryAt = 0, deRetryAt = 0;
     let sbLastSkipAt = 0;
@@ -2256,10 +2049,8 @@
         return hit ? hit[2] : cat;
     }
 
-    // ---- SponsorBlock per-channel whitelist ----------------------------
-    // Whitelisted channels keep their segment markers but are never
-    // auto-skipped (mirrors the official extension). The current watch
-    // page's state is cached per video so the timeupdate hook stays cheap.
+    // SponsorBlock per-channel whitelist: markers stay, nothing is auto-skipped. The page's state is cached per video
+    // for the timeupdate hook.
     let sbWl = { vid: null, on: false };
 
     function isSbWhitelisted(info) {
@@ -2276,8 +2067,7 @@
         return sbWl.vid === watchVideoId() && sbWl.on;
     }
 
-    // Add/remove the current watch-page channel from the whitelist (called
-    // from the shield panel's toggle).
+    // Add/remove the current watch-page channel from the whitelist (called from the shield panel's toggle).
     function toggleSbWhitelist(info) {
         if (!info || (!info.handle && !info.channelId && !info.name)) return;
         const others = state.sbWhitelist.filter(c => !entryBlocks(c, info));
@@ -2291,9 +2081,7 @@
             });
             toast('Channel whitelisted', 'segments stay, no auto-skip');
         }
-        // persist() rebuilds the index and forces a segment refetch; the
-        // segments themselves don't change, so keep them shown to avoid a
-        // "looking up…" flash in the open panel.
+        // persist() forces a refetch; the segments are the same, so keep them shown (no "looking up…" flash).
         const keepSb = sbState;
         persist();
         if (keepSb && keepSb.vid === watchVideoId() && keepSb.segments) sbState = keepSb;
@@ -2307,8 +2095,7 @@
         v.addEventListener('durationchange', () => { if (!retired) updateSbMarkers(); });
         v.addEventListener('timeupdate', () => {
             if (retired || !settings.enabled || !settings.sbEnabled || v.paused || adShowing()) return;
-            // One-shot local jump for the panel's "Test skip" — works before
-            // the segment exists server-side.
+            // One-shot local jump for the panel's "Test skip": works before the segment exists server-side.
             if (sbPreviewSeg && v.currentTime >= sbPreviewSeg.start && v.currentTime < sbPreviewSeg.end) {
                 const end = sbPreviewSeg.end;
                 sbPreviewSeg = null;
@@ -2335,9 +2122,7 @@
         });
     }
 
-    // Post-skip notice with an Unskip escape hatch (the ~1s volume-overlay
-    // flash was too easy to miss and offered no way back). Unskip returns
-    // to the start of the segment and stops auto-skipping it for this video.
+    // Post-skip notice with Unskip: back to the segment start, and no more skipping it for this video.
     let sbNoticeTimer = null;
     function showSbNotice(seg, video) {
         const player = document.getElementById('movie_player');
@@ -2408,13 +2193,8 @@
         sbNoticeTimer = setTimeout(() => el.classList.remove('ytb-show'), 7000);
     }
 
-    /* ---- SponsorBlock creation & voting panel --------------------------
-     * Opened from the ytb-sb-btn player button (present on every video
-     * while SponsorBlock is enabled). Mark start/end at the playhead,
-     * nudge by ±0.5s, test the jump locally, pick a category and submit;
-     * existing segments can be voted on. Submissions and votes carry the
-     * local SponsorBlock user ID (see background.js / options page).
-     * ------------------------------------------------------------------ */
+    // SponsorBlock creation and voting panel, from the player button: mark start and end, nudge by 0.5 s, test the
+    // jump, pick a category, submit; existing segments can be voted on. Both carry the local SponsorBlock user ID.
     let sbDraft = null;        // { vid, start, end|null, category }
     let sbPreviewSeg = null;   // one-shot local skip test
 
@@ -2434,9 +2214,8 @@
         ensureExtraButtons();
     }
 
-    // The panel is built anew after each step. Whoever works it with the
-    // keyboard stays on the same button, or on the one for the next step.
-    // After a mouse click the keys go on belonging to the player.
+    // The panel is rebuilt after each step; keyboard focus stays on the same (or the next step's) button, mouse
+    // clicks leave keys to the player.
     function sbPanelFocus() {
         const old = document.getElementById('ytb-sb-panel');
         const at = old && old.querySelector(':focus-visible');
@@ -2707,8 +2486,7 @@
         if (v) ensureSbHook(v);
     }
 
-    // Colored segment markers on the player's progress bar (the visual cue
-    // SponsorBlock users expect), roughly matching SB's category colors.
+    // Segment markers on the progress bar, in roughly SponsorBlock's colours.
     const SB_COLORS = {
         sponsor: '#00d400', selfpromo: '#ffff00', interaction: '#cc00ff',
         intro: '#00ffff', outro: '#0202ed', preview: '#008fd6',
@@ -2752,13 +2530,8 @@
         bar.appendChild(wrap);
     }
 
-    /* ---- SponsorBlock thumbnail badges --------------------------------
-     * A small green shield in the top-left corner of any video tile whose
-     * video already has community segments (mirrors the official
-     * extension's thumbnail labels). Lookups reuse the k-anonymity segment
-     * endpoint through the background, trickled a few per pass and cached,
-     * so a busy feed does not burst the API.
-     * ------------------------------------------------------------------ */
+    // SponsorBlock thumbnail badges: a green shield on tiles whose video has segments. Same k-anonymity endpoint, a few
+    // lookups per pass, cached, so a busy feed does not burst the API.
     const sbBadgeCache = new Map();     // vid -> { generation, value }
     const sbBadgeInFlight = new Set();  // "generation:vid"
     const SB_BADGE_MAX = 1000;
@@ -2783,8 +2556,8 @@
     }
 
     function currentSbBadgeRequests() {
-        // Stale-generation requests still consume network capacity until their
-        // promises settle; keep the advertised global six-request ceiling.
+        // Stale-generation requests still use the network until they settle: they count toward the six-request
+        // ceiling.
         return sbBadgeInFlight.size;
     }
 
@@ -2819,14 +2592,12 @@
             })
             .finally(() => {
                 sbBadgeInFlight.delete(requestKey);
-                // An old generation freeing a slot must also wake the current
-                // queue, whose requests may have been waiting at the global cap.
+                // An old generation freeing a slot must wake the current queue too.
                 if (!retired) queueTileEnhancements();
             });
     }
 
-    // The positioned box that hosts YouTube's own thumbnail overlays (the
-    // duration pill), so the badge sits over the image on every tile variant.
+    // The box hosting YouTube's own overlays (duration pill), so the badge sits on the image in every tile variant.
     function sbBadgeContainer(tile) {
         return tile.querySelector('ytd-thumbnail a#thumbnail') ||
                tile.querySelector('a#thumbnail') ||
@@ -2946,9 +2717,7 @@
             .finally(() => {
                 deInFlight.delete(vid);
                 if (!retired) {
-                    // Watch-page lookups are not part of the card queue. Apply a
-                    // resolved title immediately instead of waiting for the
-                    // low-frequency recovery pass.
+                    // Watch-page lookups are outside the card queue: apply a resolved title at once.
                     if (settings.enabled && settings.deArrowTitles &&
                         watchVideoId() === vid) {
                         processDeArrowWatchPage();
@@ -2959,10 +2728,8 @@
     }
 
     function deTitleTarget(node) {
-        // Query in priority tiers (querySelector returns document order, not
-        // selector order): the legacy #video-title, then the lockup title
-        // LINK. Never the bare h3 heading-reset wrapper — it computes to
-        // black, so writing text there leaves it dark and unreadable.
+        // Priority tiers (document order, not selector order). Never the bare h3 wrapper: it computes to black, so
+        // text there is unreadable.
         return node.querySelector('#video-title, a#video-title-link') ||
                node.querySelector(LOCKUP_TITLE_LINK) ||
                node.querySelector(LOCKUP_TITLE_ANY) ||
@@ -2981,8 +2748,7 @@
         return watchVideoId();
     }
 
-    // YouTube recycles card elements. Compare against the exact value we wrote:
-    // if YouTube already hydrated video B, preserve B instead of restoring A.
+    // Recycled cards: compare against the exact value we wrote, so an already hydrated video B is kept.
     function prepareDeArrowTitleIdentity(target, vid) {
         const applied = target.dataset.ytbDeTitle;
         if (applied && applied !== vid) {
@@ -2993,9 +2759,7 @@
             const replacementKnown = !!replacement;
             const stillReplacement = replacementKnown && current === replacement;
 
-            // Equality is ambiguous: video B's native title may legitimately
-            // equal A's replacement. Leave it untouched and await hydration
-            // rather than risk overwriting a fully hydrated B title with A.
+            // Equal text is ambiguous (B's own title may equal A's replacement): wait for hydration.
             [
                 'data-ytb-de-title', 'data-ytb-de-applied-title',
                 'data-ytb-de-original-title', 'data-ytb-de-original-title-video',
@@ -3036,8 +2800,7 @@
             const stillReplacement = replacementKnown &&
                 hasCurrent === '1' && current === replacement;
 
-            // As with visible text, an equal tooltip can already belong to B.
-            // Keep the current value until a later title mutation disambiguates it.
+            // An equal tooltip may already be B's: keep it until a later title mutation tells.
             [
                 'data-ytb-de-link-title', 'data-ytb-de-applied-link-title',
                 'data-ytb-de-had-link-title', 'data-ytb-de-original-link-title',
@@ -3176,8 +2939,8 @@
                 'data-ytb-de-stale-title',
                 'data-ytb-de-watch-written', 'data-ytb-de-watch-written-title'
             ].forEach(name => target.removeAttribute(name));
-            // Text we put into the watch heading stays there beside every later
-            // title (see pruneWatchTitleDuplicate), so keep it recognisable.
+            // Text we put into the watch heading outlives later titles (see pruneWatchTitleDuplicate): keep it
+            // recognisable.
             if (watchHeading) target.dataset.ytbDeWatchWrittenTitle = target.textContent || '';
         });
         document.querySelectorAll(
@@ -3291,8 +3054,7 @@
             img.addEventListener('error', restoreFailedThumb, { once: true });
         }
         if (current === replacement) {
-            // A fresh instance may adopt an old in-flight URL. Re-own its error
-            // handling, and repair immediately if the browser already failed it.
+            // A fresh instance may adopt an in-flight URL: re-own its errors, repair at once if it already failed.
             if (img.complete && img.naturalWidth === 0) restoreFailedThumb();
             return;
         }
@@ -3443,9 +3205,8 @@
         resetDeArrowWatchPlayerRetry();
         deArrowWatchNavigating = true;
         if (deArrowWatchNavigationTimer) clearTimeout(deArrowWatchNavigationTimer);
-        // A cancelled same-URL navigation may omit yt-navigate-finish. Fail open
-        // after a bounded delay; route/flexy/player identity checks still prevent
-        // an old title from being written onto a new video.
+        // A cancelled same-URL navigation may omit yt-navigate-finish: fail open after a delay. Identity checks still
+        // guard the title.
         deArrowWatchNavigationTimer = setTimeout(() => {
             deArrowWatchNavigationTimer = null;
             if (retired) return;
@@ -3468,16 +3229,9 @@
         }
     }
 
-    // YouTube renders the watch title through ShadyDOM, which remembers the
-    // text node it inserted and, on the next video, removes only that node
-    // before inserting the new one (verified live 2026-11-01: its node carries
-    // page-world `__shady` data). A text node written any other way is
-    // invisible to it and stays beside every later title: our DeArrow or
-    // repair write, one left by an add-on instance that was removed or updated
-    // mid-video, or the original restored after DeArrow was switched off.
-    // Chromium content scripts run in an isolated world that cannot see page
-    // expandos, so here this always answers false and only the write-marker
-    // proof below applies.
+    // ShadyDOM removes only the title text node it inserted; any other text node (our DeArrow or repair write, a
+    // leftover of an updated instance, a restored original) stays beside later titles. The isolated world cannot see
+    // the page's `__shady` data, so this answers false here and only the write-marker proof applies.
     function shadyOwnsNode(node) {
         try {
             const page = node.wrappedJSObject || node;
@@ -3487,11 +3241,8 @@
         }
     }
 
-    // Remove title text YouTube no longer manages once it has rendered its
-    // own. Two proofs: ShadyDOM owns another text node (fails closed when
-    // ShadyDOM owns none, so a page without it is left alone), or the node
-    // matches our recorded write and YouTube supplied other content. Clears
-    // the now-stale write markers on that holder.
+    // Remove title text YouTube no longer manages once it has rendered its own: ShadyDOM owns another node (fails
+    // closed without ShadyDOM), or the node is our recorded write and YouTube supplied other content.
     function pruneWatchTitleDuplicate(holder) {
         if (!holder || !holder.dataset || !holder.childNodes ||
             holder.childNodes.length < 2) return false;
@@ -3520,8 +3271,7 @@
         return true;
     }
 
-    // Runs on every pass whatever the DeArrow setting, because a leftover
-    // outlives the setting (and the add-on instance) that wrote it.
+    // Every pass, whatever the DeArrow setting: a leftover outlives the setting and the instance that wrote it.
     function pruneWatchTitleLeftovers() {
         if (!onWatchPage()) return;
         const h1 = document.querySelector(WATCH_TITLE_SELECTOR);
@@ -3539,32 +3289,25 @@
         const h1 = document.querySelector(WATCH_TITLE_SELECTOR);
         if (h1) observeFilterDetails(h1);
 
-        // During SPA navigation YouTube can update the heading, route, flexy and
-        // player in separate turns. Never write a title while those identities
-        // disagree, or a late pass for video A can overwrite video B's heading.
+        // Heading, route, flexy and player update in separate turns: never write while they disagree.
         const flexyVideoId = watchFlexyVideoId();
         if (vid && flexyVideoId && flexyVideoId !== vid) return;
         const playerData = vid ? readWatchPlayerData(vid) : null;
         const playerMatches = !!(playerData && playerData.videoId === vid);
-        // Player data can lag the watch metadata or temporarily identify an ad.
-        // A matching flexy is enough to trust an already-hydrated DOM title, but
-        // never use a mismatched player's title as the native fallback.
+        // Player data can lag or name an ad: a matching flexy trusts the DOM title, a mismatched player is never the
+        // fallback.
         if (!flexyVideoId && playerData && playerData.videoId &&
             !playerMatches) return;
 
         let titleReady = true;
         const target = h1 && deArrowTextTarget(h1);
         if (vid && target) {
-            // The write may sit on the target itself or on its parent when
-            // YouTube re-rendered the heading with a new inner text holder.
+            // The write may be on the target or its parent, if YouTube re-rendered the heading.
             pruneWatchTitleDuplicate(target);
             pruneWatchTitleDuplicate(target.parentElement);
             titleReady = prepareDeArrowTitleIdentity(target, vid);
-            // A heading we wrote for another video can be reused with no
-            // replacement markers left behind — a native repair below leaves
-            // none, so a later end-screen navigation to a video without a
-            // DeArrow title would otherwise keep the old text forever. Track
-            // our own last write and treat an unchanged heading as stale.
+            // A reused heading may keep our text with no markers (a native repair leaves none): track our last write,
+            // treat an unchanged heading as stale.
             if (titleReady) {
                 const written = target.dataset.ytbDeWatchWritten;
                 if (written && written !== vid) {
@@ -3579,10 +3322,8 @@
                 }
             }
             if (!titleReady && playerMatches && playerData.title) {
-                // YouTube can reuse the watch heading without hydrating its text
-                // again after our replacement. Player data is authoritative once
-                // its video ID agrees with the URL, so use it to break the stale
-                // A-title/awaiting-B deadlock and preserve B's real original.
+                // A reused heading may not hydrate again: player data that agrees with the URL breaks the
+                // A-title/awaiting-B deadlock.
                 target.textContent = playerData.title;
                 target.removeAttribute('data-ytb-de-await-title');
                 target.removeAttribute('data-ytb-de-stale-title');
@@ -3608,9 +3349,7 @@
         }
     }
 
-    // Community integrations still need to decorate appended cards. Keep a
-    // bounded dirty queue and keep no more than six lookups per integration in
-    // flight; duplicate cards remain queued until their shared lookup resolves.
+    // Appended cards still need decorating: a bounded dirty queue, at most six lookups per integration in flight.
     function queueTileEnhancements(tiles, unresolvedOnly) {
         if (tiles && tiles.size) {
             tiles.forEach(tile => {
@@ -3626,8 +3365,8 @@
                         if (stale && (!vid || stale.dataset.vid !== vid)) stale.remove();
                     }
                     if (vid && (settings.deArrowTitles || settings.deArrowThumbs)) {
-                        // Href recycling is observed page-wide; retire decorations
-                        // for the previous identity in the same pre-paint microtask.
+                        // Href recycling: retire decorations for the previous identity in the same pre-paint
+                        // microtask.
                         prepareDeArrowTileIdentity(tile, vid);
                     }
                 }
@@ -3692,18 +3431,11 @@
         return String(n);
     }
 
-    // Only the watch page's action-bar dislike buttons: the same view-model
-    // is also used for comment dislikes, and YouTube keeps several hidden
-    // sizing variants of the action bar around, so patch every match in the
-    // metadata area (hidden ones are harmless, whichever shows carries it).
+    // The watch page's dislike buttons only (comments use the same view-model). Every match in the metadata area:
+    // YouTube keeps hidden sizing copies of the bar.
     function dislikeButtons() {
-        // Everything scoped to the video's own action bar: the same
-        // view-models and the legacy #dislike-button id are ALSO used by
-        // comment toolbars (verified live 2026-07 — an unscoped selector
-        // stamped the video's count onto every comment). Desktop's bar is in
-        // ytd-watch-metadata; m.youtube.com (Firefox for Android) has none of
-        // that and puts its buttons in ytm-slim-video-action-bar-renderer
-        // (verified live 2026-11 with a Firefox-for-Android user agent).
+        // Scoped to the video's own action bar: comment toolbars use the same view-models and #dislike-button.
+        // Desktop: ytd-watch-metadata; m.youtube.com: ytm-slim-video-action-bar-renderer.
         return [...document.querySelectorAll(
             'ytd-watch-metadata dislike-button-view-model button, ' +
             'ytd-watch-metadata #segmented-dislike-button button, ' +
@@ -3712,37 +3444,27 @@
         )];
     }
 
-    // A button's own text label: the classic class, or the camelCase one
-    // m.youtube.com uses (verified live 2026-11 on its Subscribe button).
+    // A button's own text label: the classic class, or the camelCase one m.youtube.com uses.
     const BUTTON_TEXT = '.yt-spec-button-shape-next__button-text-content, ' +
         '.ytSpecButtonShapeNextButtonTextContent';
 
-    // m.youtube.com's like button is icon-only too, so on the phone neither
-    // count showed (verified live 2026-11). Desktop prints YouTube's count as
-    // button text, so only like buttons without a text label get one.
+    // m.youtube.com's like button is icon-only too: only like buttons without a text label get a count.
     function likeButtons() {
         return [...document.querySelectorAll(
             'ytm-slim-video-action-bar-renderer like-button-view-model button'
         )].filter(b => !b.querySelector(BUTTON_TEXT));
     }
 
-    // The like button's label carries YouTube's exact count ("like this
-    // video along with 19,508,248 other people"), and it reads the same
-    // pressed or not (verified live 2026-11 in the page's own button data),
-    // so it gets no local +1. Read it the way the official RYD extension
-    // does, but only when the label holds exactly one whole number in
-    // thousands groups: anything else falls back to RYD's like count.
+    // The like label carries YouTube's exact count, pressed or not, so no local +1. Read only a label with exactly
+    // one whole number; else RYD's like count.
     function labelLikeCount(label) {
         const runs = String(label || '').match(/\d{1,3}(?:[.,'’\s]\d{3})+|\d+/g);
         if (!runs || runs.length !== 1) return null;
         return Number(runs[0].replace(/\D/g, ''));
     }
 
-    // RYD's count can never include your own dislike: this add-on only reads
-    // counts and never sends votes. So, like the official extension's local
-    // +1, the shown count adds one while your dislike is pressed, and drops it
-    // again when you take it back or like instead (verified live 2026-11:
-    // the pressed state is the button's aria-pressed).
+    // RYD can never count your own dislike (nothing is sent), so the shown count adds one while it is pressed
+    // (aria-pressed).
     let rydPressObserver = null;
     const rydObserved = new WeakSet();
 
@@ -3767,10 +3489,7 @@
         renderRydCount(b);
         watchRydPress(b);
         if (b.querySelector(BUTTON_TEXT)) return;
-        // Icon-only button: widen it for the appended count. YouTube pins the
-        // button AND its view-model wrappers to a fixed width with
-        // higher-specificity !important rules, so inline styles it is
-        // (verified live 2026-07: stylesheet width:auto!important lost).
+        // YouTube pins the button and its wrappers to a fixed width with !important rules, so inline width it is.
         b.classList.add('ytb-ryd-btn');
         b.style.setProperty('padding-right', '16px', 'important');
         const stop = b.closest('segmented-like-dislike-button-view-model');
@@ -3817,9 +3536,7 @@
         if (b.title !== title) b.title = title;
     }
 
-    // YouTube keeps the buttons across videos, so the count on them is ours to
-    // take back: before the next video's lookup, and when the counts or the
-    // add-on are switched off.
+    // YouTube keeps the buttons across videos: our count comes off before the next lookup, and when switched off.
     function clearRyd(b) {
         const own = b.querySelector('.ytb-ryd-count');
         if (own) own.remove();
@@ -3847,8 +3564,8 @@
         });
         if (!vid || rydPendingVid === vid) return;
         const btns = dislikeButtons().concat(likeButtons());
-        // Buttons already showing this video's count (possibly written by an
-        // earlier add-on instance) still need watching for your own vote.
+        // Buttons already showing this video's count (maybe from an earlier instance) still need watching for your
+        // vote.
         btns.filter(b => b.dataset.ytbRyd === vid).forEach(b => {
             renderRydCount(b);
             watchRydPress(b);
@@ -3863,11 +3580,8 @@
         }).catch(() => { rydPendingVid = null; });
     }
 
-    // Merge any identifiers found on the current page into a matching block
-    // entry, so a block made with only one identifier (e.g. an @handle) learns
-    // the others (name, UC id) and starts matching every surface. From tiles
-    // (namelessOnly) an entry that is only a name learns nothing: the first
-    // channel met with that name need not be the one that was blocked.
+    // Identifiers found on the page fill in a matching block, so a handle-only block learns name and UC id. From tiles
+    // (namelessOnly) a name-only entry learns nothing: the first channel of that name need not be the blocked one.
     function enrichBlockedChannels(infos, namelessOnly) {
         let changed = false;
         for (const info of infos) {
@@ -3878,15 +3592,13 @@
                 if (info.name && !c.name) { c.name = info.name; changed = true; }
             }
         }
-        if (changed) { rebuildDerived(); saveOnly(); }
+        if (changed) { rebuildDerived(); saveEnrichment(); }
     }
 
-    // Channels of tiles that an entry without a name has hidden. Sidebar and
-    // end-screen cards show the name only, so the entry has to know it.
+    // Channels hidden by a nameless entry: sidebar and end-screen cards show names only, so the entry must learn it.
     let learnedChannels = [];
 
-    // Channel identity of the page itself (watch-page owner or channel page).
-    // Computed once per pass in runAll and shared by enrichment + blackout.
+    // Channel of the page itself (watch-page owner or channel page), once per pass.
     function getCurrentPageChannelInfo() {
         return onWatchPage()
             ? getWatchPageOwnerInfo()
@@ -3903,8 +3615,8 @@
     function runAll() {
         if (retired) return;
         try {
-            // Master switch: undo our footprint and stop. The storage listener
-            // stays live, so flipping it back on recovers without a reload.
+            // Master switch: undo our footprint and stop. The storage listener stays, so turning it on needs no
+            // reload.
             if (!settings.enabled) {
                 clearBlackout();
                 unhideAll();
@@ -3928,18 +3640,14 @@
                 exitCinema();
                 return;
             }
-            // Channel identity of the current channel page (null elsewhere).
-            // Resolved once per pass and shared by the watched-database
-            // attribution and the "Watched N / total" badge.
+            // Channel page identity (null elsewhere), shared by attribution and the badge.
             curChannelInfo = WatchedDB ? getChannelInfoFromChannelPage() : null;
-            // Page identity is only needed when channels are blocked; resolve it
-            // once and share it between enrichment and blackout. A newly learned
-            // name shows everything again, so this comes before the hiding.
+            // Page identity only when channels are blocked. A newly learned name shows everything again, so this
+            // comes before hiding.
             const pageInfo = state.blockedChannels.length ? getCurrentPageChannelInfo() : null;
             enrichFromCurrentPage(pageInfo);   // learn missing identifiers, rebuild index if changed
-            // flattenRows() intentionally not called: physically moving every
-            // tile out of its row generated add/remove churn and fought the
-            // renderer. The display:contents CSS already reflows the grid.
+            // Tiles stay in their rows (moving them fought the renderer): display:contents in the CSS reflows the
+            // grid.
             if (settings.blockShorts) removeShortsSurfaces();
             if (settings.blockShorts || settings.hideNewsShelves) removeRichSections();
             if (settings.hidePromos) removeNonVideoCards();
@@ -3947,13 +3655,11 @@
             if (settings.hideMembersOnly) removeMembersOnly();
             if (settings.hidePaidVideos) removePaidVideos();
             processWatchedProgress();
-            // Progress markers were handled by the single global marker pass
-            // above; avoid two per-card selector queries during full recovery.
+            // The global marker pass above handled progress bars: no per-card queries here.
             const pageTiles = processTiles(null, false, false); // then apply ID/channel/title rules
             processEndScreen();                // and the in-player end-screen suggestions
             processComments();                 // comment keyword filtering (watch pages)
-            // Menu scanning is expensive (*[role="menuitem"]); only do it shortly
-            // after a press, when a menu may actually have opened.
+            // Menu scanning is expensive: only shortly after a press.
             if (Date.now() - lastPointerDown < 3000) injectCustomMenuItems();
             processBlackout(pageInfo);
             // A profile with a quality of its own (say 720p on a slow line) wins.
@@ -3992,9 +3698,7 @@
         }
     }
 
-    /* ==================================================================
-     * 5. Actions (hide video / block channel) + native don't-recommend
-     * ================================================================== */
+    // 5. Actions (hide video / block channel) + native don't-recommend
     function rememberHiddenVideo(id, node, channel) {
         if (!id) return;
         const image = node && node.querySelector &&
@@ -4011,8 +3715,7 @@
         const i = state.hiddenVideoIds.indexOf(id);
         if (i >= 0) state.hiddenVideoIds.splice(i, 1);
         pendingHiddenMeta.set(id, null);
-        // Drop it from the per-channel "Hidden" tally too (hiding and watching
-        // are tracked separately, so this never touches the watched database).
+        // Also off the channel's "Hidden" tally (the watched database is separate).
         if (WatchedDB) WatchedDB.removeHidden(id);
         unhideAll();   // pass re-hides anything that should stay hidden
         persist();
@@ -4041,8 +3744,7 @@
         toast('Hid video', id, () => undoHideVideo(id));
     }
 
-    // Add a video to the watched database (distinct from hiding it). Attributes
-    // it to the video's channel so the channel-page "Watched N / total" grows.
+    // Into the watched database (not hidden), credited to the video's channel for its badge.
     function markWatchedAtTarget(target) {
         if (!WatchedDB) return;
         const tile = findTileFromTarget(target);
@@ -4085,13 +3787,10 @@
         return already;
     }
 
-    // Right-click path (browser context menu). Opens the native menu fresh to
-    // attempt "Don't recommend channel".
+    // Right-click path (browser context menu). Opens the native menu fresh to attempt "Don't recommend channel".
     function blockChannelAtTarget(target) {
         const tile = findTileFromTarget(target);
-        // On a tile, attribute ONLY to that tile (never the watched video).
-        // Off a tile, try a clicked channel link, the channel page, then the
-        // watch-page owner.
+        // On a tile, only that tile. Off a tile: a clicked channel link, the channel page, then the watch-page owner.
         const info = tile
             ? (getChannelInfoFromNode(tile) || attributionChannel(tile, true))
             : (getChannelInfoFromAnchor(target) ||
@@ -4107,10 +3806,7 @@
               already ? null : () => undoBlockChannel(info));
     }
 
-    /* ==================================================================
-     * 5b. Inject a "Block channel" item into YouTube's native 3-dot menu
-     * ================================================================== */
-    // Selector covering both the classic (ytd-*) and newer (view-model) menus.
+    // 5b. "Block channel" in YouTube's 3-dot menu, classic and view-model menus.
     const MENU_ITEM_SELECTOR = [
         'ytd-menu-service-item-renderer',
         'ytd-menu-navigation-item-renderer',
@@ -4124,9 +3820,8 @@
         '*[role="option"]'
     ].join(',');
 
-    // "Don't recommend channel" in YouTube's most common UI languages — used
-    // only to LOCATE the native item as an insertion anchor for our own
-    // "Block channel" menu entry (never clicked). Lowercase, straight quotes.
+    // "Don't recommend channel" in common UI languages, only to find the insertion point (never clicked). Lowercase,
+    // straight quotes.
     const DNR_TEXTS = [
         "don't recommend channel", 'dont recommend channel',
         'kanal nicht empfehlen',                          // de
@@ -4154,9 +3849,7 @@
         return el && el.offsetParent !== null;
     }
 
-    // Locate the currently-open video action menu regardless of which menu
-    // implementation YouTube is using. Returns the items container + the
-    // "Don't recommend channel" node (if present) to anchor insertion.
+    // The open video menu, whichever implementation: its items container and the "Don't recommend channel" node.
     function findOpenVideoMenu() {
         const nodes = document.querySelectorAll(MENU_ITEM_SELECTOR);
         let dnr = null, signal = null;
@@ -4174,11 +3867,8 @@
             }
         }
         let anchor = dnr || signal;
-        // Non-English UIs won't match the English signal strings. If the menu
-        // was opened from a tile's 3-dot button (menuOwnerTile), any visible
-        // popup menu is the video menu, so anchor on its last item instead.
-        // Desktop menus live in ytd-popup-container; mobile ones in a
-        // bottom-sheet container.
+        // Other languages: if a tile's 3-dot button opened it, any visible popup menu is the video menu; anchor on
+        // its last item. Desktop: ytd-popup-container; mobile: bottom sheet.
         if (!anchor && menuOwnerTile) {
             const roots = document.querySelectorAll(
                 'ytd-popup-container, bottom-sheet-container, .bottom-sheet-container, ytm-menu-popup-renderer'
@@ -4207,10 +3897,7 @@
         }));
     }
 
-    // Channel for the menu that is currently open. When the menu was opened
-    // from a tile, attribute ONLY to that tile — never fall back to the watch
-    // page owner, or blocking from a recommendation would block the video you
-    // are watching. The page owner is used only for the main video's own menu.
+    // From a tile: only that tile, never the page owner (else blocking a suggestion blocks the video you watch).
     function resolveMenuChannelInfo() {
         if (menuOwnerTile) {
             return getChannelInfoFromNode(menuOwnerTile) || attributionChannel(menuOwnerTile, true);
@@ -4226,8 +3913,7 @@
         const info = e.currentTarget._info || resolveMenuChannelInfo();
         if (!info || (!info.handle && !info.channelId && !info.name)) {
             toast('Could not detect a channel for this menu.');
-            // Diagnostic: expand this element in the console and share its markup
-            // if a tile's channel still can't be read.
+            // Diagnostic: share this element's markup if a tile's channel still can't be read.
             console.warn('[YT Blocker] Could not detect channel. Menu owner tile:', menuOwnerTile);
             closeNativeMenu();
             return;
@@ -4245,8 +3931,7 @@
         return e;
     }
 
-    // Video the currently-open menu belongs to (its owner tile, or the main
-    // watch video when the menu was opened from the video's own metadata).
+    // Video of the open menu: its owner tile, or the main video when opened from its metadata.
     function resolveMenuVideoId() {
         if (menuOwnerTile) return getVideoIdFromNode(menuOwnerTile);
         if (menuOwnerIsMain) return watchVideoId();
@@ -4325,13 +4010,11 @@
         toast('Hid video', id, () => undoHideVideo(id));
     }
 
-    // Our custom rows, in display order. "Mark as watched" / "Hide video" are
-    // omitted from the main watch video's own menu (you can't usefully hide the
-    // video you're on); "Block channel" applies everywhere.
+    // Our rows in display order. The main video's own menu gets no "Mark as watched" or "Hide video".
     function injectCustomMenuItems() {
         const menu = menuOwnerTile || menuOwnerIsMain ? findOpenVideoMenu() : null;
         if (!menu) {
-            // No video menu open — drop any stray injected items.
+            // No video menu open: drop any stray injected items.
             document.querySelectorAll('.ytb-menu-item').forEach(el => el.remove());
             return;
         }
@@ -4356,17 +4039,12 @@
         }
     }
 
-    /* ==================================================================
-     * 5c. Blackout: if the current page is a blocked channel (its channel
-     *     page, or a watch page for one of its videos), stop playback and
-     *     hide the content behind a black panel — keeping the recommendations
-     *     rail. Best-effort at preventing a view from being registered.
-     * ================================================================== */
+    // 5c. Blackout: on a blocked channel's page or one of its watch pages, stop playback and cover the content (the
+    // suggestions rail stays), so no view is registered.
     function ensureNoPlayHook(v) {
         if (v.dataset.ytbHook === INSTANCE_ID) return;
         v.dataset.ytbHook = INSTANCE_ID;
-        // YouTube reuses one <video> across SPA navigations, so the guard must
-        // read the live flag rather than pausing unconditionally.
+        // YouTube reuses one <video> across navigations: read the live flag, don't pause unconditionally.
         const guard = () => { if (blackoutActive && v === blackoutVideo && !retired) holdPlayback(v); };
         v.addEventListener('play', guard, true);
         v.addEventListener('playing', guard, true);
@@ -4381,9 +4059,7 @@
         try { v.pause(); } catch (e) {}
     }
 
-    // The main player on a watch page, the channel's trailer on its own page.
-    // Not whatever <video> comes first: that can be a preview or the
-    // miniplayer with another channel's video.
+    // The watch-page player, or the channel trailer. Not the first <video>: that can be a preview or the miniplayer.
     function stopPlayback(browse) {
         const main = document.getElementById('movie_player');
         const v = browse ? browse.querySelector('video')
@@ -4394,8 +4070,7 @@
         holdPlayback(v);
     }
 
-    // The page's owner can still be the previous video's for a moment after a
-    // navigation. A video that was held in that moment has to go on.
+    // Right after navigation the owner can still be the previous video's: a video held then must go on.
     function releaseWronglyHeld(pageInfo) {
         const v = blackoutVideo, id = heldVideoId;
         if (!blackoutActive || !pageInfo || !v || !id || id !== watchVideoId() || !v.paused) return;
@@ -4447,8 +4122,7 @@
     function placePanel(container, info, asFirstChild) {
         if (!container) return;
         let panel = document.getElementById('ytb-blackout-panel');
-        // Rebuild a panel left by a previous instance — its button listeners
-        // point at a dead sandbox.
+        // Rebuild a panel left by a previous instance: its button listeners point at a dead sandbox.
         if (panel && panel.dataset.ytbOwner !== INSTANCE_ID) { panel.remove(); panel = null; }
         if (!panel) panel = buildBlackoutPanel();
         if (panel.parentNode !== container) {
@@ -4474,8 +4148,7 @@
         if (p) p.remove();
     }
 
-    // Black out this element and nothing else: a pass before the page was
-    // ready may have picked another one.
+    // Black out this element and nothing else: a pass before the page was ready may have picked another one.
     function blackOut(target) {
         document.querySelectorAll('.ytb-blackout').forEach(el => {
             if (el !== target) el.classList.remove('ytb-blackout');
@@ -4487,8 +4160,7 @@
         if (!settings.blackoutBlockedChannels) { clearBlackout(); return; }
         const hit = currentBlockedPage(pageInfo);
         if (!hit) { releaseWronglyHeld(pageInfo); clearBlackout(); return; }
-        // After a navigation the owner line is the old video's until YouTube
-        // has the new one in place.
+        // After a navigation the owner line is the old video's until YouTube has the new one in place.
         const shownId = hit.type === 'watch' && !hit.info.sure ? watchFlexyVideoId() : null;
         if (!blackoutActive && shownId && shownId !== watchVideoId()) return;
         blackoutActive = true;
@@ -4502,8 +4174,7 @@
                                  document.querySelector('#primary-inner');
             placePanel(primaryInner || flexy || document.body, hit.info, true);
         } else {
-            // YouTube keeps the last pages hidden in the document: never
-            // black out one of those.
+            // YouTube keeps the last pages hidden in the document: never black out one of those.
             const browse = hit.info.browse ||
                 document.querySelector('ytd-browse[page-subtype="channels"]:not([hidden])') ||
                 document.querySelector('ytd-browse:not([hidden]), ytm-browse');
@@ -4520,12 +4191,7 @@
         location.reload();
     }
 
-    /* ==================================================================
-     * 5d. Chromium player bridge and highest available quality.
-     *     Firefox exposes the page-world player API via wrappedJSObject.
-     *     Chromium uses page-quality.js in the MAIN world and relays requests
-     *     through postMessage.
-     * ================================================================== */
+    // 5d. Player bridge (page-quality.js in the MAIN world, over postMessage) and highest available quality.
     function onPageQualityMessage(e) {
         if (retired || e.source !== window || !e.data) return;
         if (e.data.type !== 'ytb-video-data') return;
@@ -4549,9 +4215,7 @@
             resetDeArrowWatchPlayerRetry();
             refreshDeArrowWatchTitle();
         } else {
-            // The bridge can answer while the player still identifies the old
-            // video or an ad. Retry briefly without creating a synchronous
-            // message loop; navigation and the recovery pass remain fallbacks.
+            // The bridge may still name the old video or an ad: retry briefly, without a synchronous message loop.
             scheduleDeArrowWatchPlayerRetry(
                 pending.vid, DE_WATCH_PLAYER_RETRY_DELAY_MS, null
             );
@@ -4559,15 +4223,9 @@
     }
     window.addEventListener('message', onPageQualityMessage);
 
-    // Keep the player at the highest available quality. One early attempt
-    // is not enough (verified live 2026-11 on Firefox): after an SPA
-    // navigation the player reports the new video with its streams, then
-    // about 100 ms later resets its preference to "auto" while it loads that
-    // video's formats, which wiped the old once-per-video attempt. So every
-    // pass re-applies the best level until the video plays at it (or
-    // QUALITY_SETTLE_MS have passed). After that a quality picked by hand is
-    // kept; only a fall back to "auto" is corrected. page-quality.js runs the
-    // same rules in the MAIN world for Chromium.
+    // Highest quality: about 100 ms after an SPA navigation the player resets to "auto" while it loads formats, so
+    // every pass re-applies the best level until the video plays at it (or QUALITY_SETTLE_MS pass). After that a hand
+    // pick stays; only a fall back to "auto" is corrected.
     const QUALITY_SETTLE_MS = 5000;
 
     function applyMaxQuality() {
@@ -4610,15 +4268,9 @@
         if (!canConfirm) qualityTarget.settled = true;
     }
 
-    /* ==================================================================
-     * 5d-2. Original sound instead of YouTube's dub.
-     *     YouTube starts many videos with a dub in the page's language and
-     *     remembers no other choice. The ID of a track's language ends in ".4"
-     *     for the original and in ".3" for a dub. During an ad the track reads
-     *     "und" until YouTube has loaded the video's own, and forgets a choice
-     *     made before that (all verified live 2026-12-23). So this looks again
-     *     until the video itself plays. A track picked by hand after that stays.
-     * ================================================================== */
+    // 5d-2. Original audio instead of a dub. A track's language ID ends in ".4" for the original and ".3" for a dub.
+    // During an ad it reads "und" and YouTube forgets an earlier choice, so this looks again until the video itself
+    // plays. A track picked by hand after that stays.
     let audioDoneFor = '';
 
     const trackLanguage = track => String(track.getLanguageInfo().getId());
@@ -4648,8 +4300,7 @@
         } catch (e) { /* no tracks to choose from, or YouTube changed its player */ }
     }
 
-    // The player has another video, or goes on after an ad. It says so half a
-    // second before the page has settled.
+    // The player has another video, or goes on after an ad. It says so half a second before the page has settled.
     function onMainMedia(event) {
         const main = document.getElementById('movie_player');
         if (retired || !stateLoaded || !settings.enabled || !main || !main.contains(event.target)) return;
@@ -4659,14 +4310,8 @@
     const MAIN_MEDIA_EVENTS = ['loadedmetadata', 'playing'];
     MAIN_MEDIA_EVENTS.forEach(type => document.addEventListener(type, onMainMedia, true));
 
-    /* ==================================================================
-     * 5e. Volume boost (Web Audio gain on top of YouTube's own volume) and
-     *     compressor. player-audio.js owns the audio graph, starts a saved
-     *     boost or compressor by itself as soon as the page may make sound,
-     *     and leaves a player alone that something else has routed.
-     *     YouTube reuses one <video>, so the graph persists across
-     *     navigations.
-     * ================================================================== */
+    // 5e. Volume boost and compressor. player-audio.js owns the graph: it starts a saved boost when the page may make
+    // sound and leaves a player alone that something else routed. One reused <video>, so the graph persists.
     const BOOST_SLIDER_TITLE = 'Volume boost: shown while volume is at 100%. Click the % to reset.';
     const BOOST_BLOCK_TOAST = {
         stale: ' needs a page reload: the add-on was updated.',
@@ -4690,8 +4335,7 @@
         video: playerVideo,
         gain: () => settings.enabled ? settings.volumeBoost || 1 : 1,
         compressor: () => !!(settings.enabled && settings.ytCompressorOn),
-        // An ad plays in the film's own <video> before the film's keys are
-        // set, and nobody wants it boosted.
+        // An ad plays in the film's own <video> before the film's keys are set, and nobody wants it boosted.
         hold: adShowing,
         changed: () => { updateBoostUI(); markCompressorButton(); }
     });
@@ -4712,8 +4356,7 @@
         return playerSound.take();
     }
 
-    // Keep gain and compressor in step with the settings, and start a saved
-    // boost or compressor when the page is ready for it.
+    // Gain and compressor follow the settings; a saved boost starts when the page is ready.
     function applyVolumeBoost() {
         playerSound.start();
     }
@@ -4721,10 +4364,8 @@
     let boostSaveTimer = null;
     function setVolumeBoost(mult) {
         mult = Math.min(5, Math.max(1, mult));
-        // Nothing to boost on a player something else has routed. The saved
-        // boost is kept for the players where it works. The route itself has
-        // the last word: a browser may refuse it with nothing on the element
-        // to say so beforehand.
+        // Nothing to boost on a player routed elsewhere; the saved boost stays for players where it works. The route
+        // has the last word: a browser may refuse it silently.
         if (mult > 1) {
             const v = playerVideo();
             if (!boostBlock(v)) ensureBoostGraph();
@@ -4760,10 +4401,8 @@
         el._t = setTimeout(() => el.classList.remove('ytb-show'), 900);
     }
 
-    // Attach the wheel handler to the player itself (not document): a
-    // non-passive document-level wheel listener forces every scroll on the
-    // page through JS and janks scrolling everywhere. YouTube reuses one
-    // #movie_player across SPA navigations, so this wires at most once.
+    // On the player, not document: a non-passive document wheel listener janks every scroll. #movie_player is reused,
+    // so this wires once.
     function ensureWheelListener() {
         const player = document.getElementById('movie_player');
         if (!player || player.dataset.ytbWheel === INSTANCE_ID) return;
@@ -4771,8 +4410,7 @@
         player.addEventListener('wheel', onPlayerWheel, { capture: true, passive: false });
     }
 
-    // YouTube's menus and this add-on's SponsorBlock panel sit inside the
-    // player and scroll by themselves (same rules as in twitch.js).
+    // YouTube's menus and our SponsorBlock panel scroll by themselves (as in twitch.js).
     function wheelBelongsToPanel(target, player) {
         const panel = target.closest(
             '.ytp-popup, .ytp-settings-menu, #ytb-sb-panel, [role="dialog"], [role="menu"]');
@@ -4786,11 +4424,10 @@
         return false;
     }
 
-    // One step per wheel notch. A touchpad, and every wheel in Chromium,
-    // reports pixels in many small events: those add up to a step.
-    // A notch is 3 lines or more on Windows and Linux (fractions from a
-    // high-resolution wheel), and may be a single one on macOS. Where the system
-    // is set to fewer, two or three notches make a step, however slowly they come.
+    // One step per notch. Touchpads, and every wheel in Chromium, report pixels in small events that add up to a
+    // step.
+    // A notch is 3 lines or more on Windows and Linux, maybe 1 on macOS; with fewer, two or three notches make a
+    // step.
     let wheelSum = 0, wheelSumAt = 0;
     function wheelLines() {
         return typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || '') ? 1 : 3;
@@ -4815,16 +4452,14 @@
         const player = e.target.closest && e.target.closest('#movie_player');
         const v = playerVideo();
         if (!player || !v || wheelBelongsToPanel(e.target, player)) return;
-        // Before any delta: Firefox answers in lines only to a page that asks
-        // for the mode first.
+        // Before any delta: Firefox answers in lines only to a page that asks for the mode first.
         const mode = e.deltaMode;
         if (!e.deltaY) return;
         e.preventDefault();
         e.stopPropagation();
         const step = wheelSteps(e, mode);
         if (!step) return;
-        // On a player something else has routed the wheel stops at 100%, and
-        // the saved boost is left as it is.
+        // On a player something else has routed the wheel stops at 100%, and the saved boost is left as it is.
         const block = boostBlock(v);
         const boosting = !block && settings.volumeBoost > 1 && !v.muted;
         const cur = Math.round(boosting ? settings.volumeBoost * 100 : (v.muted ? 0 : nativeVolume(v)));
@@ -4842,29 +4477,22 @@
         updateBoostUI();
     }
 
-    // The hover preview on the home page is a player of its own, and can come
-    // first in the document: it is never the one meant.
+    // The home-page hover preview is a player too and may come first: never the one meant.
     function playerVideo() {
         const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
         return v && v.closest && v.closest('#inline-preview-player, ytd-video-preview')
             ? document.querySelector('#movie_player video') : v;
     }
 
-    // During an ad the player's <video> plays the ad: its time and length are
-    // the ad's, while the player API and the address name the video.
+    // During an ad the <video> plays the ad, while the player API and the address name the video.
     function adShowing() {
         const p = document.getElementById('movie_player');
         return !!(p && p.classList && p.classList.contains('ad-showing'));
     }
 
-    // YouTube's own volume, 0-100 as its slider shows it. It is not the
-    // element's volume: loudness normalization plays a loud master quieter
-    // while the slider still reads 100% (verified live 2026-11 on
-    // NU75uz0b8EU: loudnessDb 6.08, stats for nerds "100%/50%", element
-    // volume 0.497 after setVolume(100)). The boost multiplies on top of
-    // that normalized level, so its slider and the wheel follow YouTube's
-    // number. The slider's ARIA value, then the element, stand in when the
-    // player API is out of reach.
+    // YouTube's own volume, 0-100 as its slider shows. Not the element's: loudness normalization plays a loud master
+    // quieter at 100%. The boost multiplies on top, so its slider and the wheel follow YouTube's number. ARIA value,
+    // then the element, stand in without the player API.
     function playerVolumeApi() {
         const p = document.getElementById('movie_player');
         const pApi = p && (p.wrappedJSObject || p);
@@ -4872,10 +4500,8 @@
             typeof pApi.setVolume === 'function' ? pApi : null;
     }
 
-    // Chromium's isolated world can't call the player API. page-quality.js
-    // answers ytb-volume-query, and ytb-volume-set once it has set the level,
-    // with a ytb-volume-data event (a JSON string { volume }) dispatched
-    // inside the request's dispatchEvent() call. Null without an answer.
+    // page-quality.js answers ytb-volume-query (and ytb-volume-set once done) with a ytb-volume-data event, inside
+    // the request's dispatchEvent(). Null without an answer.
     function pageVolume(setTo) {
         let reply = '';
         const onReply = e => { if (typeof e.detail === 'string') reply = e.detail; };
@@ -4906,9 +4532,7 @@
         return v ? Math.round(v.volume * 100) : 0;
     }
 
-    // Set YouTube's own volume, so its slider, its saved preference and its
-    // loudness normalization all follow. Unmutes for anything above 0, unless
-    // it was not the user who asked for the level (keepMuted).
+    // Set YouTube's own volume (slider, saved preference, normalization follow). Unmutes above 0 unless keepMuted.
     function setNativeVolume(v, pct, keepMuted) {
         pct = Math.min(100, Math.max(0, Math.round(pct)));
         let viaApi = false;
@@ -4940,16 +4564,10 @@
         // Routed by something else: the slider shows why it can't be used.
         const block = boostBlock(v);
         const boosting = !block && (settings.volumeBoost || 1) > 1;
-        // While a boost is active YouTube's slider is pinned to 100% and the
-        // gain rides on top. Native volume can still fall below 100% two ways:
-        //   - the user deliberately drags YouTube's own slider down (or hits the
-        //     volume keys) -> honour it and switch the boost off, matching the
-        //     "pull the slider back below 100% to reset" behaviour; or
-        //   - YouTube re-applies its stored volume on its own -> a spurious drop
-        //     (it fires when the volume panel wakes up as the controls fade in
-        //     on hover) that must NOT wipe the user's boost.
-        // A mute is neither: keep the boost and let it return on unmute.
-        // Loudness normalization lowering the element alone is not a drop.
+        // While boosting, YouTube's slider sits at 100%. A drop below means either the user dragged it (or used the
+        // volume keys): switch the boost off. Or YouTube re-applied its stored volume when the panel woke on hover:
+        // keep the boost.
+        // A mute is neither, and normalization lowering the element alone is no drop.
         if (v && boosting && !v.muted && nativeVolume(v) < 100) {
             const userDriven = nativeVolPointerDown ||
                                (Date.now() - lastNativeVolGesture < 1500);
@@ -4971,14 +4589,11 @@
         wrap.classList.toggle('ytb-boosting', pct > 100);
     }
 
-    // Visible in-player control: a second slider inline next to YouTube's own
-    // volume control. It only appears once native volume sits at 100% and
-    // extends it to 500% (Web Audio boost). Pulling the native slider back
-    // below 100% resets the boost to off and hides the slider again.
+    // The boost slider beside YouTube's volume: shown once native volume is at 100%, up to 500%. Dragging native
+    // volume below 100% resets and hides it.
     function ensureBoostSlider() {
         let existing = document.getElementById('ytb-boost-slider');
-        // A slider built by a previous (updated-away) instance has listeners
-        // bound to a dead sandbox — rebuild it as ours.
+        // A slider from an updated-away instance has dead listeners: rebuild it as ours.
         if (existing && existing.dataset.ytbOwner !== INSTANCE_ID) {
             existing.remove();
             existing = null;
@@ -5014,9 +4629,8 @@
                 updateBoostUI();
                 showVolumeOverlay('🔊 ' + pct + '%');
             });
-            // After a drag the keyboard goes back to the page: with the focus
-            // left here the arrow keys change the boost, and every shortcut
-            // counts as typing. Someone who came here by keyboard stays.
+            // After a drag the keys go back to the page (else arrows change the boost and shortcuts count as typing);
+            // keyboard users stay.
             input.addEventListener('change', () => {
                 if (!input.matches(':focus-visible')) input.blur();
             });
@@ -5042,9 +4656,8 @@
         updateBoostUI();
     }
 
-    // Playback profiles are applied by the shared player-controls module.
-    // A profile boost is session-scoped: it updates the live graph/UI without
-    // overwriting the user's base per-device boost setting.
+    // Profiles come from player-controls.js. A profile boost is session-only: live graph and UI, never the saved
+    // setting.
     function onPlaybackProfile(event) {
         if (retired || !event.detail || event.detail.site !== 'youtube') return;
         const wantedQuality = String(event.detail.quality || 'current');
@@ -5062,8 +4675,7 @@
                 const video = playerVideo();
                 const live = livePlayerState();
                 if (video && live === false) setPlaybackRate(video, speed);
-                // A live stream gets no speed, and must not keep the one
-                // YouTube took along from the video before it either.
+                // A live stream gets no speed, nor the one YouTube carried over from the previous video.
                 lastSpeedVideoId = live ? null : watchVideoId();
                 speedTries = 0;
                 if (live) applyDefaultSpeed();
@@ -5085,9 +4697,7 @@
     }
     document.addEventListener('ytb-apply-playback-profile', onPlaybackProfile);
 
-    // Shortcuts from "Input actions" step the volume in player-controls.js.
-    // While a boost is on they step the boost, as the wheel does: YouTube's
-    // own volume is held at 100% then, and a step on it would snap back.
+    // Volume shortcuts step the boost while it is on, as the wheel does: YouTube's volume is held at 100% then.
     function onVolumeStep(event) {
         const detail = event && event.detail;
         if (retired || !detail || detail.site !== 'youtube') return;
@@ -5100,13 +4710,8 @@
         detail.percent = pct;
     }
     document.addEventListener('ytb-volume-step', onVolumeStep);
-    /* ==================================================================
-     * 5c. Cinema mode: a ◐ button in the player's right controls darkens
-     * everything around the player. Esc or clicking the dark area exits.
-     * Implemented as four dark strips laid around the player's rectangle
-     * (geometry inline, tracked while active) — raising the player above
-     * one overlay fails whenever an ancestor creates a stacking context.
-     * ================================================================== */
+    // 5c. Cinema mode: the ◐ button darkens around the player; Esc or a click on the dark exits. Four strips around the
+    // player's rectangle: raising the player above one overlay fails whenever an ancestor creates a stacking context.
     let cinemaTimer = null;
 
     function cinemaEscHandler(e) {
@@ -5171,7 +4776,7 @@
             if (!onWatchPage()) exitCinema();
             return;
         }
-        // Desktop player only — the m.youtube.com player has no ytp controls.
+        // Desktop player only: the m.youtube.com player has no ytp controls.
         const controls = playerRightControls();
         if (!controls) return;
         if (existing && existing.parentElement === controls) return;
@@ -5190,22 +4795,14 @@
         markCinemaButton();
     }
 
-    /* ==================================================================
-     * 5f. Playback speed suite: default speed per new video, optional
-     * per-channel memory, and [ ] \ hotkeys. Live streams are skipped.
-     * ================================================================== */
+    // 5f. Speed: default per video, optional per-channel memory, [ ] \ hotkeys. Live streams are skipped.
     let lastSpeedVideoId = null;
     let speedTries = 0;
     let speedSaveTimer = null;
     let autoRate = 0;       // the speed YouTube's player last got from here, 0 when the user chose it
 
-    // Whether the main player is on a live stream: true or false, or null
-    // while that can't be told yet. YouTube no longer puts "ytp-live" on
-    // #movie_player (seen live 2026-11-09: only .ytp-time-display carries it,
-    // and not during a preroll ad), so this asks the player API, which still
-    // says so directly. Its video data names the video it describes: an SPA
-    // navigation changes the URL about 150 ms before the player leaves the
-    // previous video, and until then the answer is about that video.
+    // Live stream? true, false, or null while unknown. #movie_player no longer has "ytp-live", so ask the player API.
+    // Its video data names its video: the URL changes about 150 ms before the player leaves the previous one.
     function livePlayerState() {
         const p = document.getElementById('movie_player');
         if (!p) return false;
@@ -5215,8 +4812,7 @@
             if (vid && data.videoId && data.videoId !== vid) return null;
             return data.isLive;
         }
-        // No player API: fall back to the switch YouTube's own CSS shows the
-        // live badge from. A preroll ad clears it, so wait the ad out.
+        // No player API: the switch YouTube's CSS shows the live badge from. A preroll ad clears it, so wait it out.
         if (p.classList && p.classList.contains('ad-showing')) return null;
         return !!(p.querySelector && p.querySelector('.ytp-time-display.ytp-live'));
     }
@@ -5233,9 +4829,8 @@
         return null;
     }
 
-    // Chromium's isolated world can't call the player API. page-quality.js
-    // answers a ytb-live-query DOM event with a ytb-live-data event (a JSON
-    // string) before dispatchEvent() returns, so this check stays synchronous.
+    // page-quality.js answers ytb-live-query with ytb-live-data before dispatchEvent() returns, so this stays
+    // synchronous.
     function pagePlayerLiveData() {
         let reply = '';
         const onReply = e => { if (typeof e.detail === 'string') reply = e.detail; };
@@ -5263,9 +4858,8 @@
 
     function setPlaybackRate(v, rate) {
         try {
-            // Within the range YouTube's own API accepts, go through it so the
-            // player UI stays in sync; the element rate covers the rest.
-            // Chromium delegates the page-world call to page-quality.js.
+            // Within the range YouTube's API accepts, use it so the player UI follows; the element rate covers the
+            // rest.
             const p = document.getElementById('movie_player');
             const pApi = p && (p.wrappedJSObject || p);
             if (rate >= 0.25 && rate <= 2) {
@@ -5289,10 +4883,8 @@
         if (!v || v.readyState < 1) return;   // metadata not there yet
         const live = livePlayerState();
         if (live === null) return;            // player still on the previous video
-        // YouTube takes a speed set through its API along to every next video;
-        // it is on before the media is there (live 2026-12-23). The speed of one
-        // channel, or of its profile, must not stay on for the next channel. One
-        // that the user chose stays, as it does without the add-on.
+        // YouTube carries an API-set speed to every next video, before the media is there. A channel's or profile's
+        // speed must not stay for the next channel; one the user chose stays.
         const carried = v.playbackRate === autoRate;
         if (live) {
             lastSpeedVideoId = vid;
@@ -5302,8 +4894,7 @@
         let target = settings.ytSpeedDefault || 1;
         if (settings.ytSpeedPerChannel) {
             const key = channelSpeedKey(getWatchPageOwnerInfo());
-            // The owner byline can render after the video; retry a few passes
-            // before falling back to the default speed.
+            // The owner byline can render after the video: retry a few passes before the default.
             if (!key && speedTries < 10) { speedTries++; return; }
             if (key && state.ytChannelSpeeds[key]) target = state.ytChannelSpeeds[key];
         }
@@ -5312,9 +4903,8 @@
         if (target !== 1 || carried) setPlaybackRate(v, target);
     }
 
-    // Switched off: YouTube's player would take a speed it got from here along
-    // to every next video. It keeps a number of its own for that, which a speed
-    // chosen by key does not change (live 2026-12-23: video 3x, player 1x).
+    // Switched off: YouTube would carry our speed onward. Its own carried number is untouched by key speeds (video
+    // 3x, player 1x).
     function endAutoSpeed() {
         if (autoRate && adShowing()) return;    // it says 1x then; a later pass finds the video
         const v = playerVideo();
@@ -5360,9 +4950,8 @@
         if (!rememberChannelSpeed(rate) && rate >= 0.25 && rate <= 2) autoRate = 0;
     }
 
-    // With configurable shortcuts on (the default), the speed hotkeys run in
-    // player-controls.js instead of the legacy handler below; it reports each
-    // change so per-channel memory still records it.
+    // With configurable shortcuts on (the default), player-controls.js runs the hotkeys and reports changes for
+    // per-channel memory.
     function onSpeedAction(event) {
         if (retired || !event.detail || event.detail.site !== 'youtube') return;
         const speed = Number(event.detail.speed);
@@ -5385,30 +4974,21 @@
         else setSpeedTo((v.playbackRate || 1) + (e.key === ']' ? 0.25 : -0.25));
     }, true);
 
-    /* ==================================================================
-     * 5g. Extra player buttons: compressor, A-B loop, screenshot.
-     * Same lifecycle rules as the cinema button (owner-tagged, rebuilt
-     * after an in-place update, removed when their toggle is off).
-     * ================================================================== */
-    // The 2026 player splits the right controls into -left/-right sections
-    // behind an overflow expander; buttons must live INSIDE a section to
-    // take part in its flex layout (direct children of the old container
-    // overlap the native buttons on narrow players). Older players still
-    // have the flat .ytp-right-controls only.
+    // 5g. Extra player buttons (compressor, loop, screenshot): owner-tagged like the cinema button. The 2026 player
+    // splits the right controls into sections behind an overflow expander; buttons must sit inside a section, else they
+    // overlap native buttons on narrow players. Older players have the flat .ytp-right-controls.
     function playerRightControls() {
         return document.querySelector('#movie_player .ytp-right-controls-left') ||
                document.querySelector('#movie_player .ytp-right-controls');
     }
 
-    // Flat white SVG icons matching the native ytp buttons (24x24 viewBox,
-    // scaled by CSS to the button box) — emoji glyphs render as color font
-    // at inconsistent sizes next to YouTube's icons.
+    // White SVG icons like the native ones (24x24 viewBox): emoji render at inconsistent sizes.
     const SVG_NS = 'http://www.w3.org/2000/svg';
     function ytpIcon(paths) {
         const svg = document.createElementNS(SVG_NS, 'svg');
         svg.setAttribute('viewBox', '0 0 24 24');
         svg.setAttribute('fill', 'none');
-        for (const d of paths) {
+        for (const d of paths || []) {
             const p = document.createElementNS(SVG_NS, 'path');
             p.setAttribute('d', d);
             p.setAttribute('fill', '#fff');
@@ -5444,8 +5024,7 @@
         }
         const controls = playerRightControls();
         if (!controls) return null;
-        // Re-mount when the player swaps control-bar variants (btn parented
-        // to the old flat container while a sectioned one now exists).
+        // Re-mount when the player switched control-bar variants.
         if (btn && btn.parentElement === controls) return btn;
         if (btn) btn.remove();
         btn = document.createElement('button');
@@ -5569,21 +5148,19 @@
     function ensureExtraButtons() {
         // Loop dropped on navigation to another video.
         if (loopState.vid && watchVideoId() !== loopState.vid) clearLoop();
-        const shot = ensurePlayerButton('ytb-shot-btn', settings.ytShotButton,
+        ensurePlayerButton('ytb-shot-btn', settings.ytShotButton,
             'Save a screenshot of the current frame (PNG)', 'shot', onShotClick);
         const loop = ensurePlayerButton('ytb-loop-btn', settings.ytLoopButton,
             'A-B loop — 1st click sets the start, 2nd the end (loops), 3rd clears', 'loop', onLoopClick);
         ensurePlayerButton('ytb-comp-btn', settings.ytCompressorButton,
             'Audio compressor — evens out quiet dialogue and loud passages', 'comp', onCompClick);
-        // SponsorBlock is present on EVERY video while the feature is on —
-        // it's the entry point for creating segments where none exist yet.
+        // On every video while enabled: it is the entry point for new segments.
         const sbBtn = ensurePlayerButton('ytb-sb-btn', settings.sbEnabled,
             'SponsorBlock — create a segment or vote on this video\'s segments', 'sb', onSbBtnClick);
         markCompressorButton();
         setPressed(loop, loopState.mode !== 0);
         if (sbBtn) {
-            // Green shield when this video has community segments (the cue
-            // SponsorBlock users expect); amber while the panel is open.
+            // Green when the video has segments, amber while the panel is open.
             const sbSegs = (sbState.vid === watchVideoId() && sbState.segments) || [];
             sbBtn.classList.toggle('ytb-sb-has', sbSegs.length > 0);
             const open = !!document.getElementById('ytb-sb-panel');
@@ -5595,12 +5172,9 @@
                 : 'SponsorBlock — create a segment or vote on this video\'s segments';
         }
         if (sbDraft && sbDraft.vid !== watchVideoId()) sbDraft = null;
-        void shot;
     }
 
-    /* ==================================================================
-     * 6. Toast
-     * ================================================================== */
+    // 6. Toast
     let toastTimer = null;
     function toast(message, accent, onUndo) {
         let el = document.getElementById('ytb-toast');
@@ -5639,16 +5213,12 @@
         toastTimer = setTimeout(() => el.classList.remove('ytb-show'), onUndo ? 5000 : 2600);
     }
 
-    /* ==================================================================
-     * 7. Wiring: context-menu target tracking + background messages
-     * ================================================================== */
+    // 7. Wiring: context-menu target tracking + background messages
     document.addEventListener('contextmenu', (e) => {
         if (retired) return;
         lastContextTarget = e.target;
-        // Ctrl+right-click = hide this video immediately (works on normal tiles
-        // AND in-player end-screen suggestions). Ctrl is used rather than plain
-        // right-click so the normal menu still works, and rather than Shift
-        // because Firefox bypasses page handlers when Shift is held.
+        // Ctrl+right-click hides the video (tiles and end-screen cards). Not plain right-click (the menu still
+        // works), not Shift (Firefox bypasses page handlers then).
         if (!e.ctrlKey || !e.target.closest) return;
         const still = e.target.closest('a.ytp-videowall-still, a.ytp-modern-videowall-still');
         const tile = still ? null : findTileFromTarget(e.target);
@@ -5685,26 +5255,19 @@
             menuOwnerTile = null;
             menuOwnerIsMain = true;
         } else if (!target.closest(MENU_POPUPS)) {
-            // Not in a menu that is already open: whatever opens now (the
-            // account menu, the player's own) belongs to no video.
+            // Not in an open menu: what opens now (account menu, player menu) belongs to no video.
             menuOwnerTile = null;
             menuOwnerIsMain = false;
         }
     }
 
-    // Record which tile a menu is opened from. The 3-dot button lives inside
-    // the tile, so closest(INNER_CONTAINERS) on the pressed element gives the
-    // owning tile — independent of the (changing) menu-button markup. If the
-    // press is in the main watch video's metadata instead, flag that so we
-    // attribute to the page owner rather than a stale tile.
+    // Which tile a menu opens from: closest(INNER_CONTAINERS) of the press, whatever the button markup. A press in
+    // the main video's metadata flags the page owner instead.
     document.addEventListener('pointerdown', (e) => {
         if (retired) return;
         lastPointerDown = Date.now();
-        // A press that lands on YouTube's own volume control marks the volume
-        // changes that follow as user-driven, so updateBoostUI can tell a
-        // deliberate slider drag from YouTube re-applying its stored volume.
-        // Our boost slider sits as a sibling *after* .ytp-volume-area, so it
-        // never matches here.
+        // A press on YouTube's volume control marks the following changes as the user's, so updateBoostUI tells a
+        // drag from YouTube restoring its volume. Our slider comes after .ytp-volume-area and never matches.
         if (e.target.closest &&
             e.target.closest('.ytp-volume-area, .ytp-volume-panel, .ytp-mute-button')) {
             nativeVolPointerDown = true;
@@ -5712,16 +5275,14 @@
         }
         noteMenuOwner(e.target);
     }, true);
-    // The same for a menu button pressed with Enter or Space: its click has no
-    // pointer behind it.
+    // The same for a menu button pressed with Enter or Space: its click has no pointer behind it.
     document.addEventListener('click', (e) => {
         if (retired || e.detail || !e.isTrusted) return;
         lastPointerDown = Date.now();
         noteMenuOwner(e.target);
     }, true);
 
-    // Close out a native volume-slider drag; stamp the release so a trailing
-    // volumechange is still credited to the user.
+    // End of a native slider drag: stamped, so a trailing volumechange still counts as the user's.
     document.addEventListener('pointerup', () => {
         if (retired || !nativeVolPointerDown) return;
         nativeVolPointerDown = false;
@@ -5758,10 +5319,8 @@
         runAll();
     });
 
-    // watched-db.js emits after cross-tab additions/removals and generation
-    // resets. Its revision joins the cache key so existing cards reconcile.
-    // A hidden tab catches up once it is shown (see bootObserver) instead of
-    // re-running the full pass for every video watched in another tab.
+    // watched-db.js signals cross-tab changes; its revision joins the cache key. A hidden tab catches up once shown
+    // (see bootObserver).
     let pendingWhileHidden = false;
     document.addEventListener('ytb-watched-db-change', () => {
         if (retired || !settings.enabled) return;
@@ -5769,9 +5328,7 @@
         else runAll();
     });
 
-    /* ==================================================================
-     * 8. Console helpers (parity with the old userscript, on YouTube pages)
-     * ================================================================== */
+    // 8. Console helpers (parity with the old userscript, on YouTube pages)
     window.ytsbListHidden = () => [...hiddenSet];
     window.ytsbListChannels = () => state.blockedChannels.slice();
     window.ytsbUnhide = (id) => {
@@ -5791,9 +5348,7 @@
         return n;
     };
 
-    /* ==================================================================
-     * 9. Boot
-     * ================================================================== */
+    // 9. Boot
     function isExtensionMutationNode(node) {
         const el = node && node.nodeType === 1 ? node : node && node.parentElement;
         return !!(el && el.closest &&
@@ -5812,9 +5367,7 @@
         }
     }
 
-    // Shelves and promo renderers are outside the normal video-card selector.
-    // Hide matching insertions in this observer turn so they cannot paint during
-    // the 250 ms legacy maintenance debounce.
+    // Shelves and promos are outside the card selector: hide them in this observer turn, before paint.
     function processLegacyMutationFilters(records) {
         if (!settings.enabled) return;
         const candidates = new Set();
@@ -5847,9 +5400,7 @@
         return !!(el.querySelector && el.querySelector(LEGACY_MUTATION_CONTAINERS));
     }
 
-    // Captions re-render inside the player several times a second and never
-    // affect filtering, yet each update queued a full pass (measured live
-    // 2026-10: 14 passes in 15 s on a captioned video).
+    // Captions re-render several times a second and never affect filtering, yet each queued a full pass.
     const CAPTION_NODES = '.ytp-caption-window-container, .caption-window, ' +
         '.captions-text, .ytp-caption-segment';
 
@@ -5872,8 +5423,8 @@
     function mutationNeedsMaintenance(records) {
         for (const record of records) {
             if (record.type === 'attributes') {
-                // Tile href/title/style changes are fully handled by the pre-paint
-                // classifier. An href elsewhere can affect end screens or menus.
+                // Tile href/title/style changes are the pre-paint classifier's; an href elsewhere can affect end
+                // screens or menus.
                 if (record.attributeName === 'href' &&
                     !isLocallyHandledMutationNode(record.target)) return true;
                 continue;
@@ -5968,8 +5519,7 @@
         const scheduleMaintenance = (records) => {
             if (retired) return;
 
-            // Fast path: classify only changed cards during the observer
-            // microtask, before Firefox can paint them.
+            // Fast path: classify only changed cards during the observer microtask, before Firefox can paint them.
             if (!document.hidden) {
                 processLegacyMutationFilters(records);
                 const dirtyTiles = filterMutatedTiles(records);
@@ -5988,9 +5538,7 @@
             }
             if (!mutationNeedsMaintenance(records)) return;
 
-            // A real trailing debounce lets a Polymer stamping burst settle.
-            // The periodic safety pass below prevents starvation on a page that
-            // mutates continuously.
+            // A trailing debounce lets a stamping burst settle; the periodic pass below prevents starvation.
             if (maintenanceTimer) clearTimeout(maintenanceTimer);
             maintenanceTimer = setTimeout(() => {
                 maintenanceTimer = null;
@@ -5998,8 +5546,8 @@
             }, 250);
         };
 
-        // High-frequency style/text changes are observed only inside known cards
-        // and comments. The page-wide observer keeps href recycling plus inserts.
+        // Style and text changes are observed only inside cards and comments; the page-wide observer keeps hrefs and
+        // inserts.
         detailObserver = new MutationObserver(scheduleMaintenance);
         pageObserver = new MutationObserver(scheduleMaintenance);
         pageObserver.observe(document.body, {
@@ -6015,9 +5563,7 @@
             endFilterBoot();
         }
 
-        // Normal mutations and navigation events do the immediate work. This is
-        // only a low-frequency recovery pass for markup changes YouTube makes
-        // without inserting nodes.
+        // Low-frequency recovery for markup YouTube changes without inserting nodes.
         lifecycleIntervals.push(setInterval(() => {
             if (!document.hidden || mustRunHidden()) runAll();
             // The idle prompt stops background tabs as well.
@@ -6038,14 +5584,16 @@
         document.addEventListener('yt-navigate-start', redirectShortsUrl, true);
         document.addEventListener('yt-navigate-finish', redirectShortsUrl, true);
 
-        // Blackout lifecycle: drop it optimistically when navigation starts so a
-        // good video isn't held paused, then re-evaluate when the page settles.
+        // Blackout: dropped when navigation starts (a good video is never held), re-evaluated when the page settles.
         document.addEventListener('yt-navigate-start', () => {
             beginDeArrowWatchNavigation();
             clearBlackout();
         }, true);
         document.addEventListener('yt-navigate-finish', () => {
             finishDeArrowWatchNavigation();
+            // Not debounced, so the blackout comes at once; a pass already queued would only repeat this one.
+            clearTimeout(maintenanceTimer);
+            maintenanceTimer = null;
             runAll();
         }, true);
         document.addEventListener('yt-page-data-updated',
@@ -6060,17 +5608,15 @@
         }, 500));
     }
     async function init() {
-        // Tell any previous (orphaned) instance to stand down, THEN start
-        // listening so a future update can retire us the same way. The
-        // dispatch is synchronous, so ordering avoids retiring ourselves.
+        // Takeover: retire older instances first, then listen; the dispatch is synchronous, so we never retire
+        // ourselves.
         try {
             document.dispatchEvent(new CustomEvent(TAKEOVER_EVENT));
             document.addEventListener(TAKEOVER_EVENT, retireInstance, true);
         } catch (e) { /* ignore */ }
 
-        // Start both storage reads together. Settings can release the boot gate
-        // immediately when filtering is disabled, while enabled installs wait
-        // for the in-memory watched set before the first visible classification.
+        // Both reads at once. Disabled filtering releases the boot gate at once; enabled installs wait for the
+        // watched set.
         const watchedReady = WatchedDB
             ? WatchedDB.whenReady().catch(() => {})
             : Promise.resolve();

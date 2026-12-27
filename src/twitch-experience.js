@@ -1,10 +1,5 @@
-/* ==================================================================
- * Local Twitch experience helpers and DOM controller.
- *
- * This file deliberately has no network code. Player recovery uses only
- * rendered player state and HTMLMediaElement APIs; sidebar data and the
- * bounded diagnostics record remain in browser.storage.local.
- * ================================================================== */
+// Twitch sidebar, chat overlay, player recovery and diagnostics. No network code: rendered state, media element APIs,
+// storage.local.
 (function (root, factory) {
     'use strict';
 
@@ -134,8 +129,8 @@
         return candidates[selected + 1].option;
     }
 
-    // Twitch gives a live stream a made-up duration instead of Infinity: 2^30 s,
-    // or 2^63 microseconds. Its `seekable` ends there too, until data has come.
+    // Twitch gives a live stream a made-up duration (2^30 s or 2^63 µs) instead of Infinity; `seekable` ends there
+    // until data comes.
     const MADE_UP_SECONDS = 1073741824;
 
     function lastRangeEnd(ranges) {
@@ -399,8 +394,7 @@
         const allowed = view === 'favourites' ? new Set(normalized.favourites)
             : group ? new Set(group.members) : null;
         const needle = String(query || '').trim().toLowerCase();
-        // Collapsed groups tuck their non-favourite members out of the default
-        // view; an explicit search or a group view still reveals them.
+        // Collapsed groups tuck away non-favourites; a search or a group view still shows them.
         const collapsed = new Set();
         if (!allowed && !needle) {
             for (const item of normalized.groups) {
@@ -530,8 +524,7 @@
         let pendingQualityRequest = '';
         const recovery = { attempt: 0, timer: null, kind: '', signature: '' };
 
-        // Undo entries go to the history's own key (see feature-core.js),
-        // which is only read when the save may add one.
+        // Undo entries go to the history's own key (feature-core.js), read only when the save may add one.
         async function mergeStorage(mutator, mayRecord) {
             try {
                 const historyKey = mayRecord && featureCore && featureCore.mergeRecentActions
@@ -1182,8 +1175,7 @@
             updateDelay();
         }
 
-        // In a folded sidebar the link inside a card has the card's class too
-        // (verified live 2026-12-23): one channel, not two.
+        // In a folded sidebar the link inside a card has the card's class too : one channel, not two.
         function outerCard(card) {
             for (;;) {
                 const above = card && card.parentElement;
@@ -1548,9 +1540,8 @@
                     check.addEventListener('change', () => toggleGroupMember(group.id, managerLogin, check.checked));
                     row.appendChild(check);
                 }
-                // Storage echoes replace the model objects while the panel is
-                // open, so handlers must resolve the group by id at event time
-                // rather than mutate the object captured at render time.
+                // Storage echoes replace the model objects while the panel is open: resolve the group by id at event
+                // time.
                 const liveGroup = () => sidebarModel.groups.find(item => item.id === group.id);
                 const edit = doc.createElement('input');
                 edit.type = 'text';
@@ -1626,7 +1617,8 @@
                 const reader = new win.FileReader();
                 reader.onload = () => {
                     try {
-                        // Our own export or the add-on's full backup. An import replaces everything, so a file without groups must not.
+                        // Our export or the full backup. An import replaces everything, so a file without groups must
+                        // not.
                         const parsed = JSON.parse(String(reader.result || '{}'));
                         const next = normalizeSidebar(parsed && parsed.twitchSidebar || parsed);
                         if (!next.favourites.length && !next.groups.length) {
@@ -1649,9 +1641,8 @@
             }
         }
 
-        // The shell, not the chat inside it: for the next channel Twitch takes the
-        // old .stream-chat out of the shell and puts a new one in. If it finds the
-        // old one gone, it gives up and shows no chat at all until a reload.
+        // The shell, not the chat: Twitch swaps .stream-chat inside it per channel, and shows no chat until reload if
+        // the old one is gone.
         function chatCandidate() {
             const selectors = [
                 '.channel-root__right-column .chat-shell',
@@ -1783,8 +1774,8 @@
                 for (const card of new Set([...cards].map(outerCard))) decorateSidebarCard(card);
                 applySidebarView();
             }
-            // Player/chat shells are few; these idempotent checks avoid rescanning
-            // cards while still following Twitch's recycled SPA containers.
+            // Player and chat shells are few: idempotent checks follow Twitch's recycled containers without
+            // rescanning cards.
             ensurePlayerTools();
             applyPendingQuality();
             if (overlayActive && !overlayIntact()) restoreChat();

@@ -1,31 +1,12 @@
-/* ==================================================================
- * The Web Audio graph behind the volume boost and the compressor,
- * shared by the YouTube and the Twitch content script.
- *
- *   player(s) -> input -> [compressor] -> gain -> speakers
- *
- * Nothing is built until a boost or the compressor is wanted, so by
- * default a player keeps its untouched native sound. Four rules, each
- * measured in Firefox 147 (2026-11-27 to 2026-12-24):
- *
- * 1. One graph per player. Firefox does not refuse a second
- *    createMediaElementSource on an element: both graphs get the full
- *    signal and the sound doubles. It also keeps the graph of an
- *    updated-away copy of this add-on playing, at the gain that copy
- *    last set and out of this copy's reach. blockedBy() says who has a
- *    player.
- * 2. Never through a context that is not running: the player would be
- *    silent. A saved boost or compressor therefore starts by itself as
- *    soon as the page may make sound, and until then the player is left
- *    as it is. It used to wait for the first click in the page, so an
- *    autoplaying video jumped in volume at that click.
- * 3. Not before the first frame is there. Firefox rejects setMediaKeys()
- *    on an element that is already routed, so a rented film would not
- *    play; routed after its keys are set, it plays and is boosted.
- * 4. Never a file of another site. Without `crossorigin` on the player,
- *    Web Audio hands out silence for it, and the player's own sound is
- *    gone. Twitch's clips are such files; streams and videos are not.
- * ================================================================== */
+// Web Audio graph for boost and compressor, shared by the YouTube and Twitch scripts:
+//   player(s) -> input -> [compressor] -> gain -> speakers
+// Built only when wanted, so a player keeps its native sound by default. Four rules:
+// 1. One graph per player: Firefox allows a second createMediaElementSource and the sound doubles, and keeps an
+//    updated-away copy's graph playing. blockedBy() says who has a player.
+// 2. Audio graph needs a gesture: never route through a context that isn't running (the player goes silent), so a
+//    saved boost starts by itself once the page may make sound.
+// 3. Not before the first frame: Firefox rejects setMediaKeys() on a routed element, so a rented film would not play.
+// 4. Never another site's file: without `crossorigin`, Web Audio gives silence (Twitch clips; not streams).
 (function (root, factory) {
     'use strict';
 
@@ -39,15 +20,8 @@
     const HAVE_METADATA = 1;
     const HAVE_CURRENT_DATA = 2;
 
-    /* env:
-     *   owner         this copy's id, left on a routed player as its marker
-     *   window        for AudioContext, navigator, document and timers
-     *   video()       the player whose sound is meant, or null
-     *   gain()        the boost that applies right now, 1 to 5
-     *   compressor()  whether the compressor is on right now
-     *   hold(video)   optional: true while the start must wait (an ad)
-     *   changed()     optional: the player was just routed, or refused
-     */
+    // env: owner (marker left on a routed player), window, video() (the player meant, or null), gain() (1 to 5),
+    // compressor(), hold(video) (optional, true while the start must wait, as in an ad), changed() (optional).
     function create(env) {
         const win = env.window;
         const doc = win.document;
@@ -60,15 +34,9 @@
         let holdTimer = null;
         let retired = false;
 
-        // Who already has this player's sound:
-        //   'stale'  an earlier copy of this add-on (its marker);
-        //   'forte'  the Forte volume booster (its marker);
-        //   'other'  an AudioContext without a marker: another add-on, the
-        //            site, or this add-on on Twitch before 4.8.16. Firefox
-        //            says so in mozAudioCaptured; a browser that refuses
-        //            the second route instead lands in `refused`.
-        //   'foreign' nobody, but it plays a file of another site.
-        //   ''       nobody, or this copy.
+        // Who has this player's sound: 'stale' (an earlier copy, by marker), 'forte' (the Forte booster, by marker),
+        // 'other' (an unmarked AudioContext: Firefox's mozAudioCaptured; a refusing browser lands in `refused`),
+        // 'foreign' (nobody, but another site's file), '' (nobody, or this copy).
         function blockedBy(v) {
             if (!v || routed(v)) return '';
             if (v.dataset.ytbBoostWired) return 'stale';
@@ -87,10 +55,8 @@
         const boost = () => Math.min(5, Math.max(1, Number(env.gain()) || 1));
         const wanted = () => boost() > 1 || !!env.compressor();
 
-        // May this page make sound without another click? Firefox answers,
-        // for 'audiocontext' and 'mediaelement' separately. Elsewhere the
-        // page having been used, or a player that is already heard, passes
-        // the one autoplay rule there is.
+        // May the page make sound without a click? Firefox answers per type; elsewhere a used page or an audible
+        // player passes.
         function allowed(kind, v) {
             const nav = win.navigator || {};
             try {
@@ -154,16 +120,14 @@
         function route(v) {
             try {
                 if (!open()) return false;
-                // Every player feeds the same chain. A site that swaps its
-                // <video> needs no second graph, and the old one stays heard.
+                // Every player feeds the same chain: a site swapping its <video> needs no second graph.
                 const source = ctx.createMediaElementSource(v);
                 source.connect(input);
                 sources.set(v, source);
                 v.dataset.ytbBoostWired = env.owner;
                 routedAny = true;
             } catch (e) {
-                // InvalidStateError: the browser refuses a second source
-                // node for an element that already has one.
+                // InvalidStateError: the browser refuses a second source node for an element that already has one.
                 if (e && e.name === 'InvalidStateError') refused.add(v);
                 else failed.add(v);
                 console.warn('[YT/Twitch Enhancer] volume boost unavailable:', e);
@@ -173,20 +137,17 @@
             return true;
         }
 
-        // Starts a saved boost or compressor by itself, once that is safe.
-        // Called on every event that can make it so; does nothing otherwise.
+        // Starts a saved boost or compressor once that is possible; called on every event that can make it so.
         function start() {
             if (retired) return;
             apply();
-            // Routed is for good: the player needs a running context even
-            // after the boost went back to 100%.
+            // Routed is for good: the player needs a running context even after the boost went back to 100%.
             if (routedAny) resume(env.video());
             if (!wanted()) return;
             const v = env.video();
             if (!v || routed(v) || blockedBy(v) || failed.has(v)) return;
             if (v.readyState < HAVE_METADATA) return;
-            // An open context is an open audio stream: not for a player that
-            // nobody has started and that will not start by itself either.
+            // An open context is an open audio stream: not for a player nobody started and that won't start itself.
             if (v.paused && (doc.hidden || !allowed('mediaelement', v))) return;
             if (env.hold && env.hold(v)) {
                 if (!holdTimer) {
@@ -209,9 +170,7 @@
             if (env.changed) env.changed();
         }
 
-        // For a control the user just moved: route at once, the context is
-        // about to run. False when this player's sound cannot be had; true
-        // when it is routed, or start() will do it as soon as that is safe.
+        // For a control just moved: route now, the context is about to run. False when the sound can't be had.
         function take() {
             const v = env.video();
             if (retired || !v || blockedBy(v)) return false;
@@ -228,8 +187,7 @@
         const EVENTS = MEDIA_EVENTS.concat(PAGE_EVENTS);
         EVENTS.forEach(type => doc.addEventListener(type, start, true));
 
-        // A routed player keeps playing through the graph, as it must; the
-        // next copy of this add-on finds the marker and leaves it alone.
+        // A routed player keeps playing through the graph; the next copy finds the marker and leaves it alone.
         function retire() {
             if (retired) return;
             retired = true;

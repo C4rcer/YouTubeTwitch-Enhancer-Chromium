@@ -82,6 +82,8 @@ function loadTwitch(options = {}) {
     };
     context.window = context;
     context.self = context;
+    // Loaded before twitch.js, as in the manifest.
+    context.YTBFeatures = require('../src/feature-core.js');
     if (options.AudioContext) context.AudioContext = options.AudioContext;
 
     let source = fs.readFileSync(TWITCH_PATH, 'utf8');

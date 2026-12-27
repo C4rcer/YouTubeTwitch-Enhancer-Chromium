@@ -238,8 +238,7 @@ label.toggle .t-text > .network-badge { align-self: flex-start; margin: 2px 0; }
 .btn-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .status { font-size: 12px; color: var(--ok); min-height: 16px; margin-top: 8px; }
 .status.err { color: var(--danger); }
-/* A page's own messages, wherever it is scrolled to. An empty one stays in
- * the page: screen readers only announce a change in what was there before. */
+/* Page messages stay in the page even when empty: screen readers only announce a change in what was there. */
 .page-status {
     position: fixed;
     inset-inline: 12px;
@@ -258,8 +257,7 @@ label.toggle .t-text > .network-badge { align-self: flex-start; margin: 2px 0; }
 .muted { color: var(--muted); }
 .hidden { display: none !important; }
 
-/* Site switcher (popup header): YouTube keeps the red accent, Twitch gets
- * its own purple so it's obvious which side you're configuring. */
+/* Site switcher: red for YouTube, purple for Twitch. */
 .site-tabs {
     display: inline-flex;
     background: var(--panel-2);

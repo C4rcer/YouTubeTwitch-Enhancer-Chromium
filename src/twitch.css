@@ -1,16 +1,9 @@
-/* ------------------------------------------------------------------
- * Twitch content styles.
- * Cards hidden by the block lists. Hiding (not removing) keeps
- * Twitch's React tree happy, same reasoning as on the YouTube side.
- * ------------------------------------------------------------------ */
+/* Hidden cards: hidden, not removed, so Twitch's React tree stays intact. */
 .ytbtw-removed {
     display: none !important;
 }
 
-/* ------------------------------------------------------------------
- * Clip helper bar: small pill overlaid in the player's top-right,
- * kept out of the way of Twitch's own top-left stream info.
- * ------------------------------------------------------------------ */
+/* Clip bar: a pill at the player's top right, clear of Twitch's stream info. */
 #ytbtw-clipbar {
     position: absolute;
     top: 10px;
@@ -40,10 +33,7 @@
     border-color: #9147ff;
 }
 
-/* ------------------------------------------------------------------
- * Third-party emotes (BTTV / FFZ / 7TV), sized to match Twitch's own
- * 28px chat emotes.
- * ------------------------------------------------------------------ */
+/* Third-party emotes, sized like Twitch's 28px ones. */
 .ytbtw-emote {
     height: 28px;
     width: auto;
@@ -52,15 +42,13 @@
     margin: -6px 2px;
 }
 
-/* Chat performance: lines held back for batched reveal, and lines past
- * the configured limit. Hidden, not removed — React owns these nodes. */
+/* Batched and over-limit chat lines: hidden, not removed (React owns them). */
 .ytbtw-chat-pending,
 .ytbtw-chat-trimmed {
     display: none !important;
 }
 
-/* Chat filters: blocked words/users vanish; highlight keywords get a
- * tinted background with an accent bar. */
+/* Chat filters: blocked lines vanish, highlights get a tint and an accent bar. */
 .ytbtw-chat-blocked {
     display: none !important;
 }
@@ -69,20 +57,19 @@
     box-shadow: inset 3px 0 0 #9147ff;
 }
 
-/* Show-deleted: the original text re-attached after Twitch's
- * "message deleted" notice. */
+/* Show-deleted: the original text after Twitch's notice. */
 .ytbtw-deleted-restored {
     opacity: 0.65;
     text-decoration: line-through;
 }
 
-/* Compressor button active state on the clip bar. */
+/* Compressor button active state. */
 #ytbtw-clipbar button.ytbtw-active {
     background: #9147ff;
     border-color: #9147ff;
 }
 
-/* Stream uptime chip next to the viewer count. */
+/* Uptime chip. */
 #ytbtw-uptime {
     margin-left: 10px;
     color: #bf94ff;
@@ -93,8 +80,7 @@ html.tw-root--theme-light #ytbtw-uptime {
     color: #772ce8;
 }
 
-/* Sidebar hover preview: floats beside the side nav; pointer-events off so
- * it can never steal the hover it depends on. */
+/* Sidebar hover preview: pointer-events off, so it never steals the hover it depends on. */
 #ytbtw-preview {
     position: fixed;
     z-index: 9999999;
@@ -117,12 +103,7 @@ html.tw-root--theme-light #ytbtw-uptime {
     font: 600 12px/1.2 "Inter", "Roobert", system-ui, sans-serif;
 }
 
-/* ------------------------------------------------------------------
- * Cinema mode: four dark strips laid around the player's rectangle
- * (geometry set inline by updateCinema). Strips instead of one overlay
- * because Twitch's .persistent-player creates a stacking context the
- * player could never be raised out of.
- * ------------------------------------------------------------------ */
+/* Cinema mode: four strips; .persistent-player's stacking context keeps the player under any single overlay. */
 #ytbtw-dim > div {
     position: fixed;
     background: rgba(0, 0, 0, 0.94);
@@ -130,10 +111,7 @@ html.tw-root--theme-light #ytbtw-uptime {
     cursor: pointer;
 }
 
-/* ------------------------------------------------------------------
- * Inline volume-boost slider: sits right after Twitch's volume control.
- * Only visible while native volume is at 100%; extends it 100–500%.
- * ------------------------------------------------------------------ */
+/* Boost slider after Twitch's volume control, while native volume is at 100%; 100-500%. */
 #ytbtw-boost {
     display: inline-flex;
     align-items: center;
@@ -159,8 +137,7 @@ html.tw-root--theme-light #ytbtw-uptime {
 #ytbtw-boost.ytbtw-boosting .ytbtw-boost-label {
     color: #ffd24d;
 }
-/* Something else already routes this player's sound: the slider can't be
- * used, and its tooltip says why. */
+/* Another route has this player's sound: the slider is disabled, its tooltip says why. */
 #ytbtw-boost.ytbtw-blocked input[type="range"] {
     opacity: 0.4;
     cursor: not-allowed;
@@ -170,11 +147,7 @@ html.tw-root--theme-light #ytbtw-uptime {
     cursor: help;
 }
 
-/* ------------------------------------------------------------------
- * Scroll-over-player volume: the level reached, shown for a moment near
- * the top of the player, below the line Twitch uses for its ad notice and
- * the bar it shows on hover.
- * ------------------------------------------------------------------ */
+/* Scroll-volume level, near the top of the player, below Twitch's ad notice and hover bar. */
 #ytbtw-vol-overlay {
     position: absolute;
     top: 64px;
@@ -195,10 +168,7 @@ html.tw-root--theme-light #ytbtw-uptime {
     opacity: 1;
 }
 
-/* ------------------------------------------------------------------
- * Third-party emote picker: button beside Twitch's emote button and
- * the searchable panel above the chat input.
- * ------------------------------------------------------------------ */
+/* Emote picker button and its searchable panel above the chat input. */
 #ytbtw-picker-btn {
     box-sizing: border-box;
     width: 34px;
@@ -215,12 +185,8 @@ html.tw-root--theme-light #ytbtw-uptime {
 #ytbtw-picker-btn:hover {
     background: rgba(145, 71, 255, 0.25);
 }
-/* Twitch lays that button group over the right end of the chat input and
- * pads the text for its own buttons only (verified live 2026-11-27: 65px of
- * padding for Cheer and the emote picker, in a group 68px wide). The button
- * above made the group 34px wider, so the Cheer button covered the end of a
- * typed line. The editor gives up the button's width on top of whatever
- * Twitch reserves: this 34px and the button's width above belong together. */
+/* Twitch pads the chat input only for its own buttons (65px in a 68px group); ours adds 34px, so the editor gives up
+   that width too. This 34px and the button width above belong together. */
 .chat-input__textarea:has(#ytbtw-picker-btn) .chat-wysiwyg-input__editor {
     max-width: calc(100% - 34px);
 }
@@ -281,9 +247,7 @@ html.tw-root--theme-light #ytbtw-uptime {
     max-width: 84px;
 }
 
-/* ------------------------------------------------------------------
- * Clip download button (clip pages only).
- * ------------------------------------------------------------------ */
+/* Clip download button (clip pages). */
 #ytbtw-clipdl {
     position: fixed;
     right: 18px;
@@ -301,9 +265,7 @@ html.tw-root--theme-light #ytbtw-uptime {
 #ytbtw-clipdl:hover { background: #772ce8; }
 #ytbtw-clipdl:disabled { opacity: 0.7; cursor: default; }
 
-/* ------------------------------------------------------------------
- * Toast (mirrors the YouTube one).
- * ------------------------------------------------------------------ */
+/* Toast, as on YouTube. */
 #ytbtw-toast {
     position: fixed;
     left: 50%;
@@ -341,7 +303,7 @@ html.tw-root--theme-light #ytbtw-uptime {
     cursor: pointer;
     vertical-align: middle;
 }
-/* A message that has faded away must not leave a button that still works. */
+/* A faded message must not leave a working button. */
 #ytbtw-toast:not(.ytbtw-show) .ytbtw-undo {
     visibility: hidden;
 }

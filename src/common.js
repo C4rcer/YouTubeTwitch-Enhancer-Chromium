@@ -1,21 +1,20 @@
-/* ==================================================================
- * Shared helpers for the popup and options pages.
- * Loaded as a plain script, so it exposes globals on window.
- * ================================================================== */
+// Shared helpers for the popup and options pages. Loaded as a plain script, so it exposes globals on window.
 /* global browser, chrome, YTBFeatures */
 const YTB = (function () {
     'use strict';
 
     const api = (typeof browser !== 'undefined') ? browser : chrome;
-    const STORAGE_KEY = 'data';
+    const { STORAGE_KEY, SB_USER_ID_KEY, SYNC_STATUS_KEY, MAX_KEYWORD } = YTBFeatures;
+    const TWITCH_RESERVED = new Set(YTBFeatures.TWITCH_RESERVED_PATHS);
 
+    // The one list of defaults. content.js and twitch.js keep copies of the fields they read;
+    // tests/shared-constants.test.js fails when a copy drifts.
     const DEFAULT_SETTINGS = {
         enabled: true,               // master switch for the whole extension
         blockShorts: true,
         hideWatched: true,
         watchedThreshold: 90,
-        // Per-surface scope for watched-hiding. Playlists default OFF because
-        // seeing progress in Watch Later / playlists is usually the point.
+        // Playlists are off by default: progress is the point there.
         watchedHome: true,
         watchedSubs: true,
         watchedSearch: true,
@@ -122,9 +121,7 @@ const YTB = (function () {
         recentActionsEnabled: true
     };
 
-    // Long enough for any pattern worth typing. Whatever is longer is left out
-    // whole: a pattern that was cut short never matches, without a word.
-    const MAX_KEYWORD = 2000;
+    // MAX_KEYWORD (feature-core.js): a longer pattern is left out whole, since a cut one never matches.
 
     function cleanKeywords(arr) {
         if (!Array.isArray(arr)) return [];
@@ -135,9 +132,8 @@ const YTB = (function () {
         )];
     }
 
-    // Channel and category entries: { ...fields, addedAt }. A file from
-    // elsewhere can hold anything, and one name that is a number would stop
-    // the lists and both site scripts.
+    // Channel and category entries { ...fields, addedAt }. An imported file can hold anything; one numeric name would
+    // stop both site scripts.
     function cleanEntries(list, fields) {
         if (!Array.isArray(list)) return [];
         const isText = value => value == null || typeof value === 'string';
@@ -166,9 +162,7 @@ const YTB = (function () {
         return Math.min(8, Math.max(0.1, Math.round(v * 100) / 100));
     }
 
-    // { channelKey: rate } map for per-channel playback speed. Bounded so a
-    // long-lived install can't grow storage without limit; the newest stay
-    // (content.js puts a changed one last).
+    // Per-channel speeds, bounded; the newest stay (content.js puts a changed one last).
     function cleanSpeedMap(obj) {
         if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
         return Object.fromEntries(Object.entries(obj).slice(-400)
@@ -216,9 +210,7 @@ const YTB = (function () {
                 ? [...new Set(d.hiddenVideoIds.filter(id => id && typeof id === 'string'))] : [],
             blockedChannels: cleanEntries(d.blockedChannels, ['name', 'handle', 'channelId']),
             blockedKeywords: cleanKeywords(d.blockedKeywords),
-            // Channels the user never wants SponsorBlock to auto-skip on
-            // (segments are still shown, just not skipped). Same shape as
-            // blockedChannels.
+            // Channels SponsorBlock never auto-skips (segments still shown); same shape as blockedChannels.
             sbWhitelist: cleanEntries(d.sbWhitelist, ['name', 'handle', 'channelId']),
             twitchBlockedChannels: cleanEntries(d.twitchBlockedChannels, ['login', 'name'])
                 .map(c => Object.assign(c, { login: c.login.toLowerCase() })),
@@ -248,19 +240,15 @@ const YTB = (function () {
         return Math.min(5, Math.max(1, Math.round(v * 100) / 100));
     }
 
-    // Hidden-video details and undo history live in their own keys (see
-    // feature-core.js), but pages still work with one joined record: load()
-    // folds the keys back in, together with any copy an older version left
-    // inside `data`, and save() splits them out again.
+    // Pages work with one joined record: load() folds the split keys (feature-core.js) back in, with any copy left in
+    // `data`; save() splits them again.
     function splitKeys() {
         return typeof YTBFeatures !== 'undefined'
             ? [YTBFeatures.HIDDEN_VIDEO_META_KEY, YTBFeatures.RECENT_ACTIONS_KEY] : [];
     }
 
-    // What the separate keys held when this page last read or wrote them.
-    // save() rewrites a key only when the page changed it, so a settings
-    // toggle doesn't resend the whole history to every open tab, and a stale
-    // copy can't drop another tab's newer entries.
+    // What the split keys held at the last read or write: save() rewrites one only when changed here, so a toggle
+    // doesn't resend the history to every tab nor drop another tab's entries.
     const lastSplit = {};
 
     function splitSnapshot(record) {
@@ -280,8 +268,7 @@ const YTB = (function () {
             recentActions: YTBFeatures.mergeRecentActions(
                 stored.recentActions, r[YTBFeatures.RECENT_ACTIONS_KEY])
         }));
-        // A copy still inside `data` must reach the separate keys on the next
-        // save, even though the page didn't change it.
+        // A copy still inside `data` must reach the split keys on the next save.
         const legacy = 'hiddenVideoMetadata' in stored || 'recentActions' in stored;
         Object.assign(lastSplit, legacy ? { meta: null, actions: null } : splitSnapshot(record));
         return record;
@@ -310,8 +297,7 @@ const YTB = (function () {
         if (idM) return { channelId: idM[1], handle: '', name: '' };
         const handle = YTBFeatures.handleFrom(str);
         if (handle) return { handle, channelId: '', name: '' };
-        // Any other address (an old /c/ or /user/ one, a video): as a name it
-        // would never match anything.
+        // Any other address (an old /c/ or /user/ one, a video): as a name it would never match anything.
         if (IS_ADDRESS.test(str)) return null;
         return { name: str, handle: '', channelId: '' };
     }
@@ -370,18 +356,14 @@ const YTB = (function () {
 
     /* ---- Twitch helpers ------------------------------------------------ */
 
-    // "loginname", "@loginname", or any twitch.tv/<login> URL -> { login }.
-    // Twitch logins are 4-25 chars [a-z0-9_], but be lenient on length.
+    // "login", "@login" or a twitch.tv/<login> URL -> { login }. Logins are 4-25 of [a-z0-9_]; length is lenient.
     function parseTwitchChannelInput(str) {
         str = (str || '').trim();
         if (!str) return null;
-        const urlM = str.match(/twitch\.tv\/([A-Za-z0-9_]{2,25})(?:[/?#]|$)/i);
-        if (urlM && !/^(directory|videos|settings|downloads|search|drops|wallet|subscriptions|turbo|jobs|p)$/i.test(urlM[1])) {
-            return { login: urlM[1].toLowerCase(), name: '' };
-        }
-        const plainM = str.match(/^@?([A-Za-z0-9_]{2,25})$/);
-        if (plainM) return { login: plainM[1].toLowerCase(), name: '' };
-        return null;
+        // The same reserved names twitch.js skips on the page, else a block is saved but never matches.
+        const m = str.match(/twitch\.tv\/([A-Za-z0-9_]{2,25})(?:[/?#]|$)/i) || str.match(/^@?([A-Za-z0-9_]{2,25})$/);
+        const login = m && m[1].toLowerCase();
+        return login && !TWITCH_RESERVED.has(login) ? { login, name: '' } : null;
     }
 
     function slugifyTwitchCategory(name) {
@@ -395,8 +377,7 @@ const YTB = (function () {
         try { return decodeURIComponent(part); } catch (e) { return part; }
     }
 
-    // Category URL (/directory/category/<slug> or legacy /directory/game/<name>)
-    // or a plain category name -> { slug, name }.
+    // Category URL (/directory/category/<slug>, legacy /directory/game/<name>) or a plain name -> { slug, name }.
     function parseTwitchCategoryInput(str) {
         str = (str || '').trim();
         if (!str) return null;
@@ -453,8 +434,8 @@ const YTB = (function () {
     function twitchCategoryLabel(c) { return c.name || c.slug; }
     function twitchCategoryUrl(c) { return 'https://www.twitch.tv/directory/category/' + (c.slug || slugifyTwitchCategory(c.name)); }
 
-    // list.some(item => same(item, entry)) without walking the whole list for
-    // every entry: two can only be the same when one of same.fields agrees.
+    // list.some(item => same(item, entry)) without a full walk per entry: two match only when one of same.fields
+    // agrees.
     function finder(list, same) {
         const groups = new Map();
         const keys = entry => same.fields.filter(field => entry[field])
@@ -494,8 +475,7 @@ const YTB = (function () {
             if (!kws.has(k)) { kws.add(k); addedKeywords++; }
         }
         out.blockedKeywords = [...kws];
-        // SponsorBlock whitelist: union by channel identity (not counted in
-        // the "channels" tally, which refers to blocked channels).
+        // Whitelist: union by channel identity (not counted as blocked channels).
         addMissing('sbWhitelist', sameChannel);
         addedChannels += addMissing('twitchBlockedChannels', sameTwitchChannel);
         addedChannels += addMissing('twitchBlockedCategories', sameTwitchCategory);
@@ -514,9 +494,8 @@ const YTB = (function () {
             }
             out[field] = [...set];
         }
-        // Shared feature data is imported only when that category is present.
-        // Merge mode keeps local profile/rule choices on collisions and unions
-        // collection/sidebar identities.
+        // Feature data only when its category is present; merge keeps local choices on collisions, unions collections
+        // and sidebar.
         if (incoming && incoming.inputBindings && typeof incoming.inputBindings === 'object') {
             out.inputBindings = inc.inputBindings;
         }
@@ -602,8 +581,7 @@ const YTB = (function () {
         }
         // Per-channel speeds: incoming entries win only where local has none.
         out.ytChannelSpeeds = Object.assign({}, inc.ytChannelSpeeds, out.ytChannelSpeeds);
-        // Only take settings the file actually carries — never let a
-        // lists-only payload reset settings to defaults.
+        // Only take settings the file actually carries: never let a lists-only payload reset settings to defaults.
         if (incoming && incoming.settings && typeof incoming.settings === 'object') {
             out.settings = Object.assign({}, out.settings, incoming.settings);
             out.settings.watchedThreshold = clampThreshold(out.settings.watchedThreshold);
@@ -628,9 +606,7 @@ const YTB = (function () {
              obj.settings));
     }
 
-    // A change can touch any of the three keys, and the joined record needs
-    // the ones it didn't carry, so each change re-reads them. Only the newest
-    // read is delivered.
+    // A change can touch any of the three keys, so each change re-reads them; only the newest read is delivered.
     function onChanged(cb) {
         const keys = [STORAGE_KEY, ...splitKeys()];
         let latest = 0;
@@ -643,9 +619,7 @@ const YTB = (function () {
 
     /* ---- shared by the popup and both settings pages ---- */
 
-    // For a list that is built again from scratch: ticks, scroll position and
-    // keyboard focus stay with their row (rows are known by data-key). When
-    // the focused row is gone, the one that took its place gets the focus.
+    // Rebuilt lists keep ticks, scroll and focus with their row (data-key); a gone row passes focus to its successor.
     function keepPlace(list, rebuild, fallback) {
         const controls = row => [...row.querySelectorAll('a, button, input')];
         const boxes = () => [...list.children]
@@ -675,8 +649,7 @@ const YTB = (function () {
     const isAndroid = () => Promise.resolve(api.runtime.getPlatformInfo())
         .then(info => info.os === 'android').catch(() => false);
 
-    // Shows `value` unless the field already shows it, so that a save made
-    // elsewhere can't wipe a half-typed number.
+    // Shows `value` unless the field already shows it, so that a save made elsewhere can't wipe a half-typed number.
     function showValue(field, value) {
         if (field._shown === value) return;
         field._shown = value;
@@ -709,7 +682,7 @@ const YTB = (function () {
 
     return {
         DEFAULT_SETTINGS,
-        MAX_KEYWORD,
+        STORAGE_KEY, SB_USER_ID_KEY, SYNC_STATUS_KEY, MAX_KEYWORD,
         normalize, clampThreshold, clampBoost, clampInt, clampFloat, clampSpeed, cleanKeywords,
         load, save, onChanged,
         parseChannelInput, channelInputError, sameChannel, addChannel, addWhitelistChannel,

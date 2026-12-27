@@ -1,41 +1,18 @@
-/* ==================================================================
- * YouTube/Twitch Enhancer — watched-video database
- *
- * A dedicated persistence layer for "have I watched this video?",
- * independent of YouTube's flaky thumbnail progress bar. The set is
- * cached in memory for O(1) lookups during DOM scans and written back
- * to browser.storage.local in debounced batches, so a full-page tile
- * scan never touches storage.
- *
- * Storage layout — all keys live OUTSIDE the shared "data" record, so the
- * Firefox-Sync mirror in background.js never tries to push this (it can be
- * enormous, sync has an 8KB/item quota):
- *   ytbWatchedEpoch       reset generation. Clear advances this token, making
- *                         every older in-flight snapshot logically stale.
- *   ytbWatchedMeta        { v, epoch, shards, count } — count without loading
- *                         the full set (validated against the current epoch).
- *   ytbWatchedShard0..N   { epoch, ids[] }, bucketed by a cheap hash so adding
- *                         one ID only rewrites one bucket. Legacy bare arrays
- *                         are accepted while the epoch is still zero.
- *   ytbWatchedChannels    { epoch, records } — per-channel watched/hidden data
- *                         for the badge shown on channel pages.
- *   ytbWatchedOpsShard0..N timestamped watched remove/restore operations,
- *                         sharded with the watched IDs so one Undo stays small.
- *   ytbWatchedOps         timestamped channel-hidden operations. The legacy v2
- *                         combined watched/hidden shape is migrated on load.
- *
- * Exposed as `YTBWatchedDB` on the shared content-script global (and on the
- * options page's window). All storage access is confined to this file — the
- * rest of the extension calls the API below and never touches these keys.
- * ================================================================== */
+// Watched-video database, independent of YouTube's progress bar: an in-memory set for O(1) lookups, written to
+// storage.local in debounced batches. All keys live outside `data`, so the sync mirror never sees them:
+//   ytbWatchedEpoch          reset generation; a clear advances it, making older in-flight snapshots stale
+//   ytbWatchedMeta           { v, epoch, shards, count }: the count without loading the set
+//   ytbWatchedShard0..N      { epoch, ids[] } by hash, so one new ID rewrites one bucket (bare arrays at epoch 0)
+//   ytbWatchedChannels       { epoch, records }: per-channel watched/hidden data for the channel-page badge
+//   ytbWatchedOpsShard0..N   timestamped remove/restore operations, sharded like the IDs
+//   ytbWatchedOps            timestamped channel-hidden operations (the v2 combined shape migrates on load)
+// Exposed as YTBWatchedDB; nothing else touches these keys.
 (function () {
     'use strict';
 
     const api = (typeof browser !== 'undefined') ? browser : chrome;
 
-    // 64 buckets: at N watched videos each dirty write is ~N/64 of the data,
-    // and loading reads all 64 keys in a single storage.get. More buckets =
-    // smaller writes but a longer key list; 64 is a good middle ground.
+    // 64 buckets: a write is about 1/64 of the data, and loading is one storage.get of 64 keys.
     const SHARD_COUNT = 64;
     const EPOCH_KEY = 'ytbWatchedEpoch';
     const META_KEY = 'ytbWatchedMeta';
@@ -84,8 +61,8 @@
     const operationOrigin = makeEpoch();
     let operationClock = 0;
 
-    /* ---- helpers ---- */
-    // djb2 string hash → bucket index. Cheap and well-distributed for IDs.
+    // ---- helpers ----
+    // djb2 hash to a bucket index.
     function shardOf(id) {
         let h = 5381;
         for (let i = 0; i < id.length; i++) h = ((h << 5) + h + id.charCodeAt(i)) | 0;
@@ -101,8 +78,7 @@
             key.startsWith(OPS_SHARD_PREFIX);
     }
 
-    // Stable identity for a channel record. Prefers @handle, then UC id, then
-    // display name — mirrors the content script's channelSpeedKey convention.
+    // Channel record identity: @handle, then UC id, then name (as content.js's channelSpeedKey).
     function channelKey(info) {
         if (!info) return null;
         if (info.handle) return '@' + info.handle.toLowerCase();
@@ -157,8 +133,7 @@
         return value.ops;
     }
 
-    // v2 kept watched and hidden operations together. Continue reading that
-    // shape while v3 writes watched operations to bounded per-shard records.
+    // v2 kept watched and hidden operations together: still read, while v3 writes watched operations per shard.
     function operationPayload(value, epoch) {
         if (!value || typeof value !== 'object' || value.epoch !== epoch) return null;
         const hasWatched = !!(value.watched && typeof value.watched === 'object');
@@ -290,8 +265,7 @@
                 const storageAtStart = storageSignal;
                 try {
                     const got = await api.storage.local.get(keys);
-                    // A local or distributed reset supersedes this loader even
-                    // before its storage event is delivered.
+                    // A local or distributed reset supersedes this loader even before its storage event is delivered.
                     if (loaded || epochAtStart !== epochSignal) return;
                     if (storageAtStart !== storageSignal) {
                         lastError = new Error('Watched history changed while loading.');
@@ -350,8 +324,7 @@
                             }
                         }
                     }
-                    // A restore operation is authoritative even if a stale tab's
-                    // last shard snapshot omitted the ID.
+                    // A restore operation is authoritative even if a stale tab's last shard snapshot omitted the ID.
                     for (let i = 0; i < SHARD_COUNT; i++) {
                         for (const [id, op] of nextWatchedOps[i]) {
                             if (op.p) nextShards[i].add(id);
@@ -389,8 +362,8 @@
                     const recovered = loadRecoveryPending;
                     loadRecoveryPending = false;
                     cancelLoadRetry();
-                    // Atomically migrate v2's monolithic watched-operation map
-                    // into v3 shards and replace the combined record.
+                    // Move v2's single watched-operation map into v3 shards and replace the combined record, in one
+                    // write.
                     if (migrateLegacyWatchedOps) {
                         for (let i = 0; i < SHARD_COUNT; i++) {
                             if (watchedOps[i].size) dirtyOpShards.add(i);
@@ -400,13 +373,9 @@
                     const persistedMeta = got[META_KEY];
                     const persistedVersion = (persistedMeta && typeof persistedMeta === 'object' &&
                         Number.isFinite(persistedMeta.v)) ? persistedMeta.v : 0;
-                    // v5: earlier versions could credit a channel with videos
-                    // from other channels' cached hidden pages or from the
-                    // previous page mid-navigation, so per-channel watched
-                    // tallies may be inflated beyond repair (v4 closed only
-                    // part of the leak). Drop the attribution sets once; they
-                    // rebuild from verified channel-page scans and future
-                    // watches. The watched set itself is untouched.
+                    // v5: older versions could credit a channel with other channels' videos (cached hidden pages,
+                    // mid-navigation), so the attribution sets are dropped once and rebuild from confirmed scans. The
+                    // watched set stays.
                     if (persistedVersion < 5) {
                         for (const k of Object.keys(channels)) {
                             if (channels[k].ids.size) {
@@ -415,12 +384,8 @@
                             }
                         }
                     }
-                    // v6: pre-v5 versions could also write ANOTHER channel's
-                    // scraped video total into a record during the same stale
-                    // windows, and a wrong total never self-corrects when the
-                    // real one renders abbreviated ("3.2k videos"), which
-                    // older parsers could not read. Drop stored totals once;
-                    // the badge re-scrapes on the next channel visit.
+                    // v6: the same windows could store another channel's video total, which never corrects itself
+                    // when the real one is abbreviated: drop stored totals once; the next visit re-scrapes.
                     if (persistedVersion < 6) {
                         for (const k of Object.keys(channels)) {
                             if (channels[k].total != null) {
@@ -457,8 +422,8 @@
         try {
             await promise;
         } catch (e) {
-            // Leave the store untrusted. Mutation APIs refuse to write until a
-            // later retry succeeds, preventing an empty-cache overwrite.
+            // Stay untrusted: writes are refused until a retry succeeds, so an empty cache never overwrites the
+            // store.
             loaded = false;
             loadRecoveryPending = true;
             if (loadingPromise === promise) loadingPromise = null;
@@ -493,8 +458,7 @@
         }
         flushWindowStarted = 0;
 
-        // Snapshot and clear first. Marks made while storage.set is in flight
-        // become a new dirty batch instead of being lost when this write lands.
+        // Snapshot and clear first: marks made while storage.set is in flight form the next batch.
         const writeEpoch = storageEpoch;
         const writtenShards = [...dirtyShards];
         const writtenOpShards = [...dirtyOpShards];
@@ -536,8 +500,7 @@
         try {
             await write;
         } catch (e) {
-            // A reset makes this snapshot obsolete. Only retry failures from
-            // the still-current generation.
+            // A reset makes this snapshot obsolete. Only retry failures from the still-current generation.
             if (storageEpoch === writeEpoch) {
                 writtenShards.forEach(i => dirtyShards.add(i));
                 writtenOpShards.forEach(i => dirtyOpShards.add(i));
@@ -635,8 +598,7 @@
         scheduleFlush();
     }
 
-    // Attribute a manually-hidden video to a channel (the "Hidden N" counter).
-    // Kept separate from the watched tally so the two are counted independently.
+    // Credit a hidden video to a channel ("Hidden N"), counted apart from watched.
     function recordChannelHidden(info, id) {
         if (!id) return;
         const rec = ensureChannelRec(info);
@@ -701,9 +663,7 @@
         return { type: 'ytb-watched', version: 1, count: ids.length, ids, channels: chOut };
     }
 
-    // Merge watched IDs from a bare array, or from an object shaped like the
-    // export ({ ids:[...], channels:{...} }) or { watched:[...] }. Duplicates
-    // are ignored. Returns the number of newly-added video IDs.
+    // Merge IDs from an array, the export shape ({ ids, channels }) or { watched }. Returns how many were new.
     function importData(data) {
         let list = [];
         let chIn = null;
@@ -759,16 +719,14 @@
     async function clear() {
         if (clearInFlight) await clearInFlight;
 
-        // Install the mutation barrier before the synchronous change event:
-        // content filtering can re-enter markWatched while reacting to reset.
+        // The mutation barrier goes up before the synchronous change event: filtering can re-enter markWatched on
+        // reset.
         let releaseBarrier;
         const barrier = new Promise(resolve => { releaseBarrier = resolve; });
         clearInFlight = barrier;
 
-        // Advancing the generation is the logical clear. Empty tagged shards
-        // erase the normal durable copies in the same transaction; an old
-        // in-flight tab write may still land later, but listeners repair any
-        // fixed key it overwrites with the current generation.
+        // Advancing the generation is the clear; empty tagged shards erase the copies in the same write. A late
+        // old-tab write is repaired by the listeners.
         const previousEpoch = storageEpoch;
         const epoch = makeEpoch();
         try {
@@ -811,9 +769,7 @@
             releaseBarrier();
         }
     }
-    // Read just the persisted count without loading the whole set — used by
-    // the options page. A stale in-flight meta write cannot restore the count
-    // because its epoch will not match EPOCH_KEY.
+    // Just the stored count (options page). A stale meta write can't restore it: its epoch won't match.
     async function getStoredCount() {
         try {
             const r = await api.storage.local.get([EPOCH_KEY, META_KEY]);
@@ -827,9 +783,8 @@
             return 0;
         }
     }
-    // Cross-tab convergence. Generation changes are distributed clears. Plain
-    // additions are unioned; explicit timestamped operations make remove/restore
-    // deterministic even when an older tab writes a stale whole-shard snapshot.
+    // Cross-tab: generation changes are clears, additions union, timestamped operations make remove/restore win over
+    // a stale whole-shard snapshot.
     api.storage.onChanged.addListener((changes, area) => {
         if (area !== 'local' || !Object.keys(changes).some(isWatchedStorageKey)) return;
         storageSignal++;
@@ -845,8 +800,7 @@
         let channelChanged = false;
         let needsUnionFlush = false;
 
-        // Merge operations before shard/channel snapshots so a deletion in the
-        // same storage event wins over an old ID still present in those arrays.
+        // Operations before snapshots, so a deletion in the same event beats an old ID still in the arrays.
         const mergeWatchedOperation = (id, incoming, idx) => {
             const local = watchedOps[idx].get(id);
             const order = compareOperations(incoming, local);
@@ -881,8 +835,7 @@
             return order;
         };
 
-        // v3 stores watched operations beside their matching ID shard. Merge
-        // every operation shard before any watched-ID snapshot in this event.
+        // v3 keeps watched operations beside their ID shard: merge every operation shard before any ID snapshot.
         for (let i = 0; i < SHARD_COUNT; i++) {
             const operationChange = changes[opsShardKey(i)];
             if (!operationChange) continue;
@@ -913,15 +866,13 @@
             }
         }
 
-        // v2 stored watched and channel-hidden operations together. Watched
-        // records from an older live tab are accepted and migrated into v3.
+        // Watched records in the v2 shape from an older live tab are accepted and migrated.
         const opsChange = changes[OPS_KEY];
         if (opsChange) {
             const incomingOps = operationPayload(opsChange.newValue, storageEpoch);
             if (incomingOps) {
                 if (incomingOps.hasWatched) {
-                    // Replacing the combined v2 record is part of migration even
-                    // when its watched map is empty.
+                    // Replacing the combined v2 record is part of migration even when its watched map is empty.
                     hiddenOpsDirty = true;
                     needsUnionFlush = true;
                     for (const id of Object.keys(incomingOps.watched)) {
@@ -1058,9 +1009,8 @@
                             }
                         }
                     }
-                    // The newest count wins, also a smaller one: a channel
-                    // deletes videos, and tabs that each insist on the larger
-                    // number keep writing the whole record.
+                    // The newest count wins, a smaller one too: channels delete videos, and tabs insisting on the
+                    // larger would keep writing.
                     if (typeof incoming.total === 'number' && incoming.total >= 0) {
                         if (local.total !== incoming.total) {
                             local.total = incoming.total;
@@ -1106,9 +1056,7 @@
             metaDirty || hiddenOpsDirty) scheduleFlush();
         if (watchedChanged || channelChanged) notifyChange();
     });
-    // Flush on tab/background transitions: serialization happens off the
-    // visible filtering cascade, and pagehide reduces the chance of losing the
-    // final quiet-window batch.
+    // Flush on visibility changes and pagehide, off the filtering path, so the last quiet batch is kept.
     const flushBeforeSuspend = () => {
         if (!dirtyShards.size && !dirtyOpShards.size && !channelsDirty &&
             !metaDirty && !hiddenOpsDirty) return;
@@ -1135,8 +1083,7 @@
         getStoredCount, flush
     };
 
-    // Share on the content-script global (all content-script files for a frame
-    // run in one scope) and on window (options page).
+    // On the content-script global (one scope per frame) and on window (options page).
     const g = (typeof self !== 'undefined') ? self
         : (typeof window !== 'undefined') ? window : this;
     g.YTBWatchedDB = YTBWatchedDB;

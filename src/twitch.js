@@ -1,35 +1,6 @@
-/* ==================================================================
- * Twitch side of the extension — content script for www.twitch.tv
- * (and clips.twitch.tv, where it only records freshly-created clips).
- *
- * Responsibilities:
- *   - Hide stream/category cards for blocked channels, blocked
- *     categories and blocked title keywords (front page shelves,
- *     directory grids, side nav)                                  [lists]
- *   - Hide + pause the front-page auto-playing carousel           [setting]
- *   - Auto-click the channel-points "Claim Bonus" button          [setting]
- *   - Visually hide the chat column (kept in the DOM so points
- *     keep accruing and claiming keeps working)                   [setting]
- *   - On-player Clip button + "share last clip to chat"           [setting]
- *   - Pin new streams to source quality via Twitch's own
- *     localStorage flags                                          [setting]
- *   - Hide extension overlays/dock on the player                  [setting]
- *
- * State lives in browser.storage.local under the key "data",
- * shared with the popup / options pages (see common.js).
- *
- * Selector notes (verified live 2026-07): stream cards are <article>
- * elements whose grid cell is the nearest `.tw-tower > *` ancestor;
- * the carousel is [data-a-target="front-page-carousel"]; the clip
- * button lost its data-a-target and is matched by its aria-label;
- * quality is pinned with localStorage "video-quality-highest-available"
- * + a fresh "s-qs-ts" timestamp; chat text is inserted through the
- * Slate editor found on the chat input's React fiber (synthetic
- * paste/beforeinput events are ignored by Slate). Chromium content
- * scripts cannot see page-world objects like the fiber, so that work
- * is relayed to src/page-twitch.js (a MAIN-world script) by
- * postMessage — see the "page bridge" helpers below.
- * ================================================================== */
+// Twitch content script (www.twitch.tv; on clips.twitch.tv it only records new clips): hides cards by channel,
+// category, keyword and tag, and adds the chat, player and claim tools. Page-world work (React fibers, the chat
+// editor, the Apollo cache) goes to src/page-twitch.js over postMessage: see the "page bridge" helpers.
 (function () {
     'use strict';
 
@@ -38,9 +9,8 @@
     const IS_CLIPS_HOST = location.hostname === 'clips.twitch.tv';
     const IS_MOBILE = location.hostname === 'm.twitch.tv';
 
-    // Same orphaned-instance guard as the YouTube content script: on an
-    // in-place extension update the old script keeps its DOM listeners but
-    // loses API access, so a fresh instance tells older ones to stand down.
+    // Takeover guard, as in content.js: after an in-place update the old copy loses its APIs, so a new one retires
+    // it.
     const TAKEOVER_EVENT = 'ytbtw-instance-takeover';
     const INSTANCE_ID = Math.random().toString(36).slice(2);
     let retired = false;
@@ -80,19 +50,9 @@
         twChatOverlayButton: true
     };
 
-    /* ==================================================================
-     * Anonymous chat: Twitch's chat websocket authenticates with
-     * "PASS oauth:…" + "NICK <login>"; rewriting those to the anonymous
-     * justinfan login keeps you out of the viewer list (chat becomes
-     * read-only). Settings load is async, so the toggle is mirrored into
-     * page localStorage (key below, written in applyConfig) and read back
-     * synchronously by src/page-twitch.js, which runs in the page's MAIN
-     * world at document_start and patches WebSocket.prototype.send there —
-     * the page's WebSocket is out of reach from this isolated world. The
-     * mirror only follows while a Twitch page is open, so init() tells that
-     * script the setting as well: Twitch connects to chat after its own
-     * scripts have loaded.
-     * ================================================================== */
+    // Anonymous chat: page-twitch.js rewrites the chat socket's PASS/NICK to a justinfan login (read-only chat, off the
+    // viewer list). It runs at document_start, before settings load, so the toggle is mirrored into page localStorage
+    // (key below); init() also sends it, since Twitch connects to chat after its scripts load.
     const ANON_LS_KEY = 'ytbtw-anon';
 
     /* ---- live state ------------------------------------------------ */
@@ -138,13 +98,8 @@
     const CARD_MUTATION_LIMIT = 1500;
     const CARD_RECOVERY_LIMIT = 60;
 
-    // Single-segment paths that are twitch pages, not channel logins.
-    const RESERVED_PATHS = new Set([
-        'directory', 'videos', 'downloads', 'p', 'search', 'settings',
-        'friends', 'subscriptions', 'inventory', 'wallet', 'drops',
-        'prime', 'turbo', 'jobs', 'store', 'following', 'moderator',
-        'popout', 'embed', 'team', 'collections', 'activity'
-    ]);
+    // Single-segment paths that are pages, not logins: the list the settings pages refuse too.
+    const RESERVED_PATHS = new Set(YTBFeatures.TWITCH_RESERVED_PATHS);
 
     const CHANNEL_HREF_RE = /^\/([A-Za-z0-9_]{2,25})\/?$/;
     const CATEGORY_HREF_RE = /^\/directory\/(?:category|game)\/([^/?#]+)/;
@@ -163,12 +118,13 @@
         catch (e) { return m[1].toLowerCase(); }
     }
 
-    /* ==================================================================
-     * 0. State load / derive
-     * ================================================================== */
+    // 0. State load / derive
+    // As YTB.cleanKeywords: a pattern over MAX_KEYWORD is left out whole.
+    const MAX_KEYWORD = 2000;
     function cleanList(arr) {
         return Array.isArray(arr)
-            ? [...new Set(arr.filter(k => typeof k === 'string' && k.trim()).map(k => k.trim()))]
+            ? [...new Set(arr.filter(k => typeof k === 'string').map(k => k.trim())
+                .filter(k => k && k.length <= MAX_KEYWORD))]
             : [];
     }
 
@@ -197,8 +153,8 @@
         };
     }
 
-    // Same keyword syntax as the YouTube side: plain case-insensitive
-    // substrings, or /pattern/flags. Bad regexes fall back to substring.
+    // Keyword syntax as on YouTube: case-insensitive substrings or /pattern/flags; a bad regex falls back to a
+    // substring.
     function compileMatcherList(list) {
         const out = [];
         for (const k of list) {
@@ -255,8 +211,7 @@
         const on = settings.twEnabled;
         applyCss('ytbtw-carousel-style', on && settings.twHideCarousel,
             '[data-a-target="front-page-carousel"], .front-page-carousel { display: none !important; }');
-        // Alternating chat line shading (pure CSS; Twitch flags light theme
-        // with a class on <html>, dark is the default).
+        // Alternating chat line shading (CSS only; light theme is a class on <html>).
         applyCss('ytbtw-altshade-style', on && settings.twAltShading,
             'html:not(.tw-root--theme-light) .chat-scrollable-area__message-container > div:nth-child(even) { background: rgba(255,255,255,0.05); }' +
             'html.tw-root--theme-light .chat-scrollable-area__message-container > div:nth-child(even) { background: rgba(0,0,0,0.05); }');
@@ -264,18 +219,13 @@
             '.channel-root__right-column { display: none !important; }');
         applyCss('ytbtw-ext-style', on && settings.twHideExtensions,
             '.extensions-video-overlay-size-container, .extensions-dock__layout, .extensions-notifications { display: none !important; }');
-        // An interactive extension overlay is an iframe over the whole video
-        // (verified live 2026-11-27: iframe.extension-view__iframe from
-        // supervisor.ext-twitch.tv, the size of the player). A wheel event
-        // over it goes into that frame and never reaches this page, so
-        // scroll volume cannot work there unless the mouse passes through
-        // the overlay. That also takes its clicks away, so it is opt-in.
+        // An interactive extension overlay is an iframe over the whole video: wheel events go into it, so scroll volume
+        // needs the mouse to pass through, which also takes its clicks away. Hence opt-in.
         applyCss('ytbtw-ext-passthrough', on && settings.twWheelVolume && settings.twWheelOverExtensions,
             '.extensions-video-overlay-size-container iframe { pointer-events: none !important; }');
         applyQualityPin();
-        // Mirror the anonymous-chat toggle into page localStorage, where
-        // the NEXT page finds it before anything else has run. Not while
-        // the settings could not be read: the next page would chat with the login.
+        // Mirror anonymous chat into localStorage for the next page. Not while settings failed to load: the next page
+        // would chat with the login.
         if (stateLoaded) try {
             if (on && settings.twAnonChat) localStorage.setItem(ANON_LS_KEY, '1');
             else localStorage.removeItem(ANON_LS_KEY);
@@ -284,8 +234,7 @@
         try { window.dispatchEvent(new Event('resize')); } catch (e) { /* ignore */ }
     }
 
-    // False until the stored record has been read. What this page holds before
-    // that is empty, and must not be written over the user's lists.
+    // False until the stored record has been read: an empty page state must not overwrite the user's lists.
     let stateLoaded = false;
 
     async function readStored() {
@@ -299,8 +248,7 @@
         }
     }
 
-    // The read at page start failed: take the record as it is stored now, with
-    // what was blocked here since on top.
+    // The read at page start failed: take the record as it is stored now, with what was blocked here since on top.
     function adoptStored(full) {
         const own = state;
         state = normalize(full);
@@ -316,8 +264,8 @@
     }
 
     async function persist() {
-        // Load-merge-save: this script only owns the twitch lists, so pull the
-        // full record first rather than clobbering the YouTube side.
+        // Load-merge-save: this script owns the Twitch fields only, so it rewrites those inside the full stored
+        // record.
         try {
             const stored = await api.storage.local.get(STORAGE_KEY);
             const full = stored[STORAGE_KEY] || {};
@@ -359,12 +307,8 @@
         }
     }
 
-    /* ==================================================================
-     * 1. Max-quality pin
-     * Twitch reads these localStorage keys when the player starts
-     * (verified live: the "highest available" flag + a fresh s-qs-ts
-     * timestamp select Source even without a video-quality entry).
-     * ================================================================== */
+    // 1. Max-quality pin
+    // The player reads these keys at start: the "highest available" flag plus a fresh s-qs-ts select Source.
     const PIN_MARKER = 'ytbtw-quality-pinned';
     function applyQualityPin() {
         if (IS_CLIPS_HOST) return;
@@ -381,12 +325,9 @@
         } catch (e) { /* storage blocked; nothing to do */ }
     }
 
-    /* ==================================================================
-     * 2. Card hiding (channels / categories / keywords)
-     * ================================================================== */
+    // 2. Card hiding (channels / categories / keywords)
     function cellOf(el) {
-        // The grid cell is the nearest direct child of a .tw-tower (front
-        // page shelves and directory grids both use towers).
+        // The grid cell is the nearest direct child of a .tw-tower (shelves and directory grids).
         return el.closest('.tw-tower > *') || null;
     }
 
@@ -536,9 +477,7 @@
         else cardRecoveryQueue.add(link);
     }
 
-    // A sidebar row links to the channel and names its category as text only
-    // (verified live 2026-12-23). An entry saved without a name is compared by
-    // the slug that name would get.
+    // Sidebar rows name their category as text only. An entry saved without a name compares by that name's slug.
     function sideNavCategory(card) {
         if (!blockedCatNames.size && !blockedCatSlugs.size) return '';
         const label = card.querySelector(
@@ -640,8 +579,7 @@
         const dirty = new Set();
         for (const record of records || []) {
             if (!record) continue;
-            // A child-list target can be document.body. Only its nearest card
-            // is relevant; descendants are collected from newly inserted roots.
+            // A child-list target can be body: only its nearest card counts; descendants come from inserted roots.
             addMutationCard(dirty, record.target, false);
             if (record.type === 'childList') {
                 for (const node of record.addedNodes || []) {
@@ -683,31 +621,17 @@
         document.querySelectorAll('.ytbtw-removed').forEach(el => el.classList.remove('ytbtw-removed'));
     }
 
-    /* ==================================================================
-     * 3. Carousel pause (the CSS hides it; also stop it downloading/playing)
-     * ================================================================== */
+    // 3. Carousel pause (the CSS hides it; also stop it downloading/playing)
     function pauseCarousel() {
         if (!settings.twEnabled || !settings.twHideCarousel) return;
         document.querySelectorAll('[data-a-target="front-page-carousel"] video, .front-page-carousel video')
             .forEach(v => { try { if (!v.paused) v.pause(); } catch (e) { /* ignore */ } });
     }
 
-    /* ==================================================================
-     * 4. Auto-claim channel points
-     * The claim button appears inside the community-points summary in the
-     * chat input area (also matched globally by aria-label as a fallback).
-     * Chat hidden via our CSS keeps this in the DOM, so claiming still works.
-     *
-     * Twitch's claim flow (its component source, verified live 2026-11-07):
-     * a click disables the button until the request settles; success removes
-     * the bonus; an error turns the button red (its icon loses the
-     * claimable-bonus__icon class) and removes the bonus 2 s later. So the
-     * toast waits for the outcome, and a disabled button is never clicked.
-     * A claim can also never settle: with k.twitchcdn.net blocked (a DNS
-     * filter), Twitch's anti-bot script never loads, every claim answers
-     * "failed integrity check", and the page waits for a challenge it cannot
-     * solve, leaving the button disabled until the tab is reloaded.
-     * ================================================================== */
+    // 4. Auto-claim channel points (the chat-hiding CSS keeps the button in the DOM). Twitch disables the button until
+    // the request settles; success removes the bonus, an error turns it red and removes it 2 s later. So the toast
+    // waits for the outcome and a disabled button is never clicked. With k.twitchcdn.net blocked, the anti-bot script
+    // never loads and a claim never settles until reload.
     const CLAIM_POLL_MS = 250;
     const CLAIM_RETRY_MS = 5000;
     const CLAIM_STUCK_MS = 30000;
@@ -734,8 +658,7 @@
         watchClaim(location.pathname, lastClaimAt, false);
     }
 
-    // Follows one click to its outcome. Success is the bonus going away
-    // without Twitch's error state having shown.
+    // Follows one click to its outcome. Success is the bonus going away without Twitch's error state having shown.
     function watchClaim(path, sentAt, failed) {
         claimWatchTimer = setTimeout(() => {
             claimWatchTimer = null;
@@ -761,29 +684,15 @@
         }, CLAIM_POLL_MS);
     }
 
-    /* ---- drops & moments --------------------------------------------
-     * Drops are the awkward one. Verified live 2026-07: a completed drop
-     * shows an in-chat callout and a pink dot on the Drops button, but the
-     * green "Claim" in the drops popover is only an <a href="/drops/
-     * inventory">: the real claim happens on the inventory page. Its
-     * claim control varies: a styled <a> ("Claim") in early 2026-07, a
-     * plain <button> ("Claim Now", no stable attrs) as of 2026-07-22.
-     * Either way, a stream page can never claim in place.
-     *
-     * Hands-free approach: when a drop looks claimable and we're NOT on the
-     * inventory page, ask the background script to open /drops/inventory in
-     * a background (inactive) tab; that tab's own instance claims and then
-     * closes itself. The stream you're watching is never touched.
-     * ================================================================== */
-    // Asked every time: Twitch changes pages without reloading.
+    // Drops: a finished drop's "Claim" in the popover only links to /drops/inventory, where the real claim is (a link
+    // or a button, markup varies). So a stream page asks the background to open the inventory in an inactive tab; that
+    // tab claims and closes itself. Checked every time: Twitch changes pages without reloading.
     function onInventory() {
         return !IS_CLIPS_HOST && !IS_MOBILE && location.pathname.startsWith('/drops/inventory');
     }
     const AUTOCLAIM_HASH = '#ytbtw-autoclaim';
-    // An auto-claim tab closes once its clicks have had time to go out (no new
-    // claim for CLOSE_AFTER_CLAIM_MS), or after GIVE_UP_MS with nothing to
-    // claim. The inventory renders seconds after this script's first pass, so
-    // the clock never starts at that first, empty pass.
+    // An auto-claim tab closes once its clicks went out (no new claim for CLOSE_AFTER_CLAIM_MS), or after GIVE_UP_MS
+    // with nothing. The inventory renders seconds late, so the first empty pass starts no clock.
     const INVENTORY_CLOSE_AFTER_CLAIM_MS = 6000;
     const INVENTORY_GIVE_UP_MS = 30000;
     const INVENTORY_MAX_OPEN_MS = 60000;
@@ -794,12 +703,8 @@
     let inventoryArmedAt = 0;
     let inventoryLastClaimAt = 0;
 
-    // The inventory's "Claim Now" button label in every Twitch UI language,
-    // taken from Twitch's own locale bundles (key "[DropsCampaignInProgress
-    // RewardComponent] Claim Now", fetched 2026-10). Exact "claim" is the
-    // early-2026-07 styled link. Translations of the bare word "Claim" are
-    // left out on purpose: in several languages they double as "Redeem" or
-    // "Download", so an unknown label fails closed.
+    // "Claim Now" in every Twitch UI language, from Twitch's locale bundles; exact "claim" is the older link.
+    // Translations of the bare "Claim" are left out: in several languages they also mean "Redeem" or "Download".
     const DROP_CLAIM_LABELS = new Set([
         'claim', 'claim now',       // en
         'المطالبة الآن',            // ar
@@ -836,8 +741,7 @@
         return DROP_CLAIM_LABELS.has((text || '').replace(/\s+/g, ' ').trim().toLowerCase());
     }
 
-    // Claim buttons already clicked. A button stays until Twitch has answered,
-    // so it is not clicked again for a while, and "Claimed" waits for it to go.
+    // Clicked buttons wait for Twitch's answer: no second click for a while, and "Claimed" waits for them to go.
     const DROP_RETRY_MS = 30000;
     const DROP_MAX_TRIES = 3;
     const dropClicks = new Map();   // element -> { at, tries, told }
@@ -863,9 +767,7 @@
         if (claimed) toast('Claimed drop', '');
     }
 
-    // Claim every claim control on the current inventory page (styled <a>
-    // or <button>, a known claim label or stable attribute, not disabled).
-    // Returns how many were clicked.
+    // Click every enabled claim control on the inventory page (known label or stable attribute). Returns the count.
     function claimInventoryHere() {
         const els = [...document.querySelectorAll(
             'main a[data-a-target*="claim" i], main button[data-a-target*="claim" i], ' +
@@ -888,9 +790,7 @@
         if (document.querySelector(
             '[data-test-selector="chat-private-callout-queue__callout-container"] [aria-label="Open Drop reward"], ' +
             '[aria-label="Open Drop reward"]')) return true;
-        // The pink notification dot beside the Drops button: an "indicator"
-        // element in the button's wrapper (absent when nothing is due —
-        // verified live 2026-07: class "…indicatorPositioning…").
+        // The pink dot beside the Drops button: an "indicator" element in its wrapper, absent when nothing is due.
         const db = document.querySelector('button[data-a-target="drops-button"]');
         const wrap = db && db.parentElement;
         if (wrap) {
@@ -924,11 +824,8 @@
             return;
         }
         dropClicks.clear();
-        // Non-inventory page: trigger a background claim. Twitch leaves the
-        // indicator dot up until the page is refreshed, even after the drop
-        // is claimed, so fire on the RISING edge (drop newly appeared) and,
-        // while the dot lingers, only re-check every 15 min — otherwise we'd
-        // reopen the inventory tab every few minutes for nothing.
+        // Elsewhere: the dot stays until reload even after claiming, so fire on its rising edge, and while it lingers
+        // re-check every 15 min only.
         const claimable = dropsClaimable();
         const rising = claimable && !dropWasClaimable;
         dropWasClaimable = claimable;
@@ -963,13 +860,11 @@
         autoClaimMoments();
     }
 
-    /* ==================================================================
-     * 5. Clip helper: on-player buttons + share-last-clip-to-chat
-     * ================================================================== */
+    // 5. Clip helper: on-player buttons + share-last-clip-to-chat
     const CLIP_INTENT_KEY = 'twClipIntentAt';
     const LAST_CLIP_KEY = 'twLastClip';
-    // The stream's tab and the clip's tab pass these on through storage. In a
-    // private window they stay in the background page's memory instead.
+    // The stream's and the clip's tab pass these on through storage; in a private window through the background's
+    // memory.
     const inMemory = (keys, items) => api.runtime.sendMessage({ action: 'ytbtw-session', keys, items });
     const clipStore = api.extension && api.extension.inIncognitoContext
         ? { get: keys => inMemory(keys), set: items => inMemory([], items) }
@@ -987,9 +882,8 @@
     function ensureClipBar() {
         const container = document.querySelector('.video-player__container');
         const existing = document.getElementById('ytbtw-clipbar');
-        // Twitch now shows its own Clip button inline in the player controls,
-        // so ours would be a duplicate: the bar only carries Share + Cinema.
-        // Clip intent is recorded by watching the NATIVE button (see below).
+        // Twitch has its own inline Clip button, so the bar carries Share and Cinema only; clip intent comes from the
+        // native button.
         const wantShare = settings.twClipHelper && nativeClipButton();
         const wantCinema = settings.twCinemaButton;
         const wantComp = settings.twCompressorButton;
@@ -999,9 +893,8 @@
             if (existing) existing.remove();
             return;
         }
-        // Rebuild when the container or the wanted button set changed.
-        // The ⚙ settings shortcut is always present while Twitch features
-        // are on, so the extension's Twitch page is one click away.
+        // Rebuild when the container or the button set changed. The ⚙ shortcut is always there while Twitch features
+        // are on.
         const key = (wantShare ? 's' : '') + (wantCinema ? 'd' : '') +
                     (wantComp ? 'c' : '') + (wantShot ? 'p' : '') + 'g';
         // One built by an updated-away copy has listeners bound to that copy.
@@ -1079,13 +972,8 @@
         container.appendChild(bar);
     }
 
-    /* ---- cinema mode --------------------------------------------------
-     * Four dark strips are laid around the player's rectangle instead of
-     * one overlay under a raised player: Twitch's .persistent-player
-     * ancestor creates a stacking context (transform + z-index), so the
-     * player can never be raised above a body-level overlay. Strips need
-     * no z-index tricks at all.
-     * ------------------------------------------------------------------ */
+    // Cinema mode: four dark strips around the player, not one overlay under a raised player: .persistent-player
+    // creates a stacking context, so the player can never rise above a body-level overlay.
     let cinemaTimer = null;
 
     function cinemaTarget() {
@@ -1147,8 +1035,8 @@
         markCinemaButton();
     }
 
-    // Record clip intent from Twitch's own Clip button (and Alt+X), so the
-    // clips.twitch.tv recorder knows the next published clip is the user's.
+    // Clip intent from Twitch's own Clip button (and Alt+X), so the clips.twitch.tv recorder knows the next clip is
+    // the user's.
     function recordClipIntent() {
         clipStore.set({ [CLIP_INTENT_KEY]: Date.now() }).catch(() => {});
     }
@@ -1212,11 +1100,8 @@
         }
     }
 
-    // Text goes in through the Slate editor on the chat input's React fiber.
-    // Synthetic paste / beforeinput / execCommand are all ignored by Slate,
-    // and the fiber itself is invisible to Chromium's isolated world — so
-    // the editor work happens in src/page-twitch.js (MAIN world) and is
-    // requested from here over the page bridge.
+    // Chat text goes through the Slate editor on the input's React fiber (Slate ignores synthetic paste and
+    // beforeinput); page-twitch.js does it.
     let chatOpSeq = 0;
     function pageChatOp(msg) {
         return new Promise((resolve) => {
@@ -1257,11 +1142,8 @@
         return true;
     }
 
-    /* ==================================================================
-     * 6. clips.twitch.tv: record the clip the user just created.
-     * Only runs within a few minutes of our Clip button being pressed, so
-     * merely browsing other people's clips never overwrites anything.
-     * ================================================================== */
+    // 6. clips.twitch.tv: record the clip the user just created, only within minutes of a Clip press, so browsing
+    // others' clips overwrites nothing.
     function clipsRecorderTick() {
         clipStore.get([CLIP_INTENT_KEY, LAST_CLIP_KEY]).then(r => {
             const intentAt = r[CLIP_INTENT_KEY] || 0;
@@ -1287,29 +1169,21 @@
         }).catch(() => {});
     }
 
-    /* ==================================================================
-     * 6b. Chat engine: third-party emotes + performance tweaks.
-     * One MutationObserver on the message container drives everything:
-     * emote substitution, line limiting, batched reveal, smooth scroll.
-     * (Selectors verified live 2026-07: messages are .chat-line__message,
-     * text runs are [data-a-target="chat-message-text"], the scrolling
-     * element is the .scrollable-area ancestor.)
-     * ================================================================== */
+    // 6b. Chat engine: one observer on the message container drives emotes, line limit, batched reveal and smooth
+    // scroll.
     let chatContainer = null;
     let chatObserver = null;
     let chatObsSubtree = false;
     let pendingReveal = [];
     let batchTimer = null;
-    // Original text of every processed chat line, so moderator-deleted
-    // messages can be restored readably (twShowDeleted). WeakMap: entries
-    // die with their DOM nodes, so the cache can't grow unbounded.
+    // Original text per chat line, to restore deleted messages (twShowDeleted). WeakMap: entries die with their
+    // nodes.
     const chatMsgCache = new WeakMap();
     let lastSweptCfg = -1;
     let lastTrimLimit = 0;
 
-    // token -> { url, title } from BTTV / FFZ / 7TV. All three APIs are
-    // fetched through the service worker's fixed, permissioned allowlist;
-    // a 404 just means the channel isn't registered with that provider.
+    // token -> { url, title } from BTTV, FFZ, 7TV, fetched through the background; a 404 means the channel has none
+    // there.
     let emoteMap = new Map();
     let emoteChannelId = null;
     let emoteGlobalsLoaded = false;
@@ -1351,9 +1225,8 @@
             chatContainer = null;
             return;
         }
-        // Deleted-message detection needs to see mutations INSIDE lines
-        // (Twitch swaps the message body out in place), everything else only
-        // needs direct children.
+        // Deleted-message detection needs mutations inside lines (Twitch swaps the body in place); the rest, children
+        // only.
         const wantSubtree = !!settings.twShowDeleted;
         if (container === chatContainer && chatObserver && chatObsSubtree === wantSubtree) return;
         if (chatObserver) chatObserver.disconnect();
@@ -1426,9 +1299,7 @@
         if (settings.twSmoothScrollMs > 0 && isChatPinned()) smoothSlide(nodes);
     }
 
-    // Slide freshly-revealed messages in: the container is offset down by
-    // their total height, then animated back to 0. Purely visual, so it
-    // never fights Twitch's own scrollTop management.
+    // Slide new messages in: offset by their height, animate back to 0. Visual only, never touches scrollTop.
     function smoothSlide(nodes) {
         const c = chatContainer;
         if (!c) return;
@@ -1444,9 +1315,8 @@
         c.style.transform = 'translateY(0)';
     }
 
-    // Line limit: HIDE old lines instead of removing them — pulling nodes
-    // out from under React causes reconciliation errors. Twitch trims its
-    // own backlog (~200), so the hidden set stays bounded.
+    // Line limit hides old lines: removing nodes under React causes reconciliation errors. Twitch trims to about 200
+    // itself.
     function trimChat() {
         const limit = settings.twChatLineLimit;
         if (!chatContainer) return;
@@ -1460,12 +1330,8 @@
         for (let i = 0; i < excess; i++) lines[i].classList.add('ytbtw-chat-trimmed');
     }
 
-    /* ---- chat filters: highlight / block words & users, deleted cache ----
-     * Runs on every new chat line (and re-sweeps the backlog when the lists
-     * change). Blocked lines are hidden with CSS; highlighted lines get a
-     * tinted background and accent border. The message text is also cached
-     * for the show-deleted feature.
-     * ------------------------------------------------------------------ */
+    // Chat filters: block (CSS-hidden) and highlight words and users, on each new line and the backlog when lists
+    // change.
     function fragmentText(node) {
         if (node.nodeType === 3) return node.data;
         if (node.nodeType !== 1) return '';
@@ -1524,9 +1390,7 @@
         chatContainer.querySelectorAll('.chat-line__message').forEach(m => chatFilterProcess(m));
     }
 
-    // Show-deleted: Twitch swaps a deleted message's body for a "message
-    // deleted" notice in place (the line element survives), so the cached
-    // text can be re-attached struck-through. Best-effort by nature.
+    // Show-deleted: Twitch swaps the body for a notice in place, so the cached text is re-attached struck through.
     function checkDeletedMessage(node) {
         try {
             if (!node.closest) return;
@@ -1552,13 +1416,8 @@
         } catch (e) { /* React may re-render underneath us; never break chat */ }
     }
 
-    /* ---- emote tab-completion -----------------------------------------
-     * Tab completes the word being typed against the loaded third-party
-     * emote names (channel set first); repeated Tab / Shift+Tab cycles.
-     * Twitch's own completion still handles native emotes and @mentions —
-     * we only intercept when a third-party name matches. The caret is
-     * assumed to sit at the end of the input (where typing puts it).
-     * ------------------------------------------------------------------ */
+    // Emote tab-completion against third-party names (channel set first); Tab and Shift+Tab cycle. Twitch keeps native
+    // emotes and @mentions: only a third-party match is intercepted. The caret is taken to be at the end.
     let tabState = null;
     document.addEventListener('keydown', (e) => {
         if (retired || !settings.twEnabled || !settings.twEmotes || !settings.twTabComplete) return;
@@ -1586,9 +1445,7 @@
         } else {
             st.idx = (st.idx + (e.shiftKey ? st.cands.length - 1 : 1)) % st.cands.length;
         }
-        // The Slate ops run in the page world (page-twitch.js); commit the
-        // completion optimistically and reset the cycle if the page helper
-        // reports the editor was unreachable.
+        // The Slate ops run in page-twitch.js: commit optimistically, reset the cycle if the editor was unreachable.
         e.preventDefault();
         e.stopPropagation();
         const name = st.cands[st.idx];
@@ -1598,12 +1455,10 @@
         tabState = st;
     }, true);
 
-    /* ---- emotes ------------------------------------------------------ */
-    // The chat input's React fiber carries the numeric channel id (needed by
-    // the BTTV/7TV/FFZ APIs) — verified live; no network lookup required.
-    // The fiber is only reachable from the page world, so page-twitch.js
-    // reads it and answers over the bridge, for the next pass. The ID goes
-    // with its channel: the emotes of the last one must not follow.
+    // ---- emotes ----
+    // The numeric channel id (for the emote APIs) is on the chat input's fiber; page-twitch.js reads it for the next
+    // pass.
+    // The id goes with its channel, so the last one's emotes do not follow.
     let pageChannelId = null;
     let pageChannelPath = '';
     function getChannelId() {
@@ -1615,15 +1470,11 @@
         return pageChannelId;
     }
 
-    // A provider that accepts the connection and never answers must not hold
-    // back the others (verified 2026-10: api.frankerfacez.com hung for 45 s+
-    // while BTTV answered in 63 ms).
+    // A provider that connects and never answers must not hold back the others.
     const EMOTE_FETCH_TIMEOUT_MS = 8000;
 
     async function fetchJson(url) {
-        // Content-script fetches on Chromium run under the page's CORS and
-        // CSP rules; the background service worker holds host permissions
-        // for the three emote APIs, so the request is relayed there.
+        // Content-script fetches run under the page's CORS and CSP: the background holds the emote API permissions.
         let timer = null;
         const timeout = new Promise((resolve, reject) => {
             timer = setTimeout(() => reject(new Error('timeout')), EMOTE_FETCH_TIMEOUT_MS);
@@ -1668,15 +1519,13 @@
     function maybeFetchEmotes() {
         if (!settings.twEmotes || !settings.twEnabled || IS_MOBILE) return;
         const id = getChannelId();
-        // Another channel: its lists are asked for at once, whatever the last
-        // round is still waiting for, and the old channel's emotes go.
+        // Another channel: ask at once, whatever is still pending, and drop the old channel's emotes.
         const moved = !!id && id !== emoteRoundId;
         if (moved) {
             emoteMap = new Map([...emoteMap].filter(([, e]) => e.scope !== 'channel'));
         } else {
             if (emoteFetchInFlight) return;
-            // After a failed round (all providers unreachable), back off briefly
-            // instead of hammering the APIs every pass.
+            // After a round where all failed, back off briefly.
             if (emoteLastFailAt && Date.now() - emoteLastFailAt < 30000) return;
             if (emoteGlobalsLoaded) {
                 if (emoteRetry && Date.now() >= emoteRetry.at) emoteRetry.run();
@@ -1686,9 +1535,7 @@
         const round = ++emoteRoundNo;
         emoteRoundId = id;
         emoteRetry = null;
-        // Precedence order: channel emotes win over same-named globals, then
-        // BTTV, 7TV, FFZ. Every answer is published as it arrives, so one slow
-        // provider never holds back the rest.
+        // Channel emotes win over same-named globals, then BTTV, 7TV, FFZ. Each answer is published as it arrives.
         const sources = [];
         if (id) {
             sources.push(
@@ -1765,10 +1612,8 @@
             for (const frag of msg.querySelectorAll('[data-a-target="chat-message-text"]')) {
                 if (frag.dataset.ytbtwEmoted && !force) continue;
                 frag.dataset.ytbtwEmoted = '1';
-                // Rewrite text nodes in place rather than the whole fragment, so
-                // a provider that answers later can still add its emotes beside
-                // ones already rendered. Re-runs are no-ops: rendered emotes are
-                // images, not text.
+                // Rewrite text nodes in place so a late provider can still add emotes; re-runs are no-ops (rendered
+                // emotes are images).
                 const walker = document.createTreeWalker(frag, NodeFilter.SHOW_TEXT);
                 const texts = [];
                 while (walker.nextNode()) texts.push(walker.currentNode);
@@ -1795,23 +1640,15 @@
         }
     }
 
-    /* ---- in-player volume boost ----------------------------------------
-     * Same approach as the YouTube side: a 100–500% slider that appears
-     * inline next to Twitch's volume control while native volume sits at
-     * 100%, boosting through a Web Audio gain node. player-audio.js owns the
-     * audio graph, starts a saved boost or compressor by itself as soon as
-     * the page may make sound, and leaves a player alone that something else
-     * has routed.
-     * ------------------------------------------------------------------ */
-    // A playback profile's boost. Like YouTube's it lasts for the session:
-    // it outlives storage reloads and is never saved.
+    // Volume boost, as on YouTube: a 100-500% slider beside Twitch's volume while it is at 100%, through a Web Audio
+    // gain. player-audio.js owns the graph and leaves players routed elsewhere alone.
+    // A playback profile's boost: session-only, kept across storage reloads, never saved.
     let profileVolumeBoost = null;
-    // The user's last move of Twitch's own volume, and whether the boost is
-    // waiting for Twitch to bring that volume back (see settleBoost).
+    // The user's last move of Twitch's volume, and whether the boost waits for Twitch to bring it back (see
+    // settleBoost).
     let volumeMovedAt = 0, volumePointerDown = false, boostResting = false;
     let settledPlayer = null, settledVolume = null;
-    // Scroll-over-player volume: the player the wheel listener is on, the
-    // pixels a touchpad has scrolled towards the next step, and its timers.
+    // Scroll volume: the player with the wheel listener, touchpad pixels toward the next step, and timers.
     let wheelPlayer = null, wheelSum = 0, wheelSumAt = 0, wheelNoticeAt = 0;
     let volOverlayTimer = null, boostSaveTimer = null;
 
@@ -1828,8 +1665,7 @@
         owner: INSTANCE_ID,
         window,
         video: playerVideo,
-        // The boost slider only exists at 100% of Twitch's volume, so its
-        // boost only counts there. A profile's boost goes on top of any level.
+        // The slider's boost counts at 100% only; a profile's boost goes on top of any level.
         gain: () => !settings.twEnabled ? 1 :
             profileVolumeBoost != null ? profileVolumeBoost :
                 atFullVolume(playerVideo()) ? baseBoost() : 1,
@@ -1877,12 +1713,10 @@
         btn.setAttribute('aria-pressed', String(on));
     }
 
-    // Returns false when the player's sound belongs to something else and the
-    // compressor was therefore left off.
+    // Returns false when the player's sound belongs to something else and the compressor was therefore left off.
     function setTwCompressor(on, save) {
         if (on) {
-            // Called from a click, so the ctx can run. The route itself has
-            // the last word: a browser may refuse it.
+            // Called from a click, so the ctx can run. The route itself has the last word: a browser may refuse it.
             const v = playerVideo();
             if (!boostBlock(v)) ensureBoostGraph();
             const block = boostBlock(v);
@@ -1903,19 +1737,16 @@
         return playerSound.take();
     }
 
-    // Keep gain and compressor in step with the settings, and start a saved
-    // boost or compressor when the page is ready for it. Twitch swaps in a
-    // new <video> when the channel changes: that one is picked up here too.
+    // Gain and compressor follow the settings; a saved boost starts when ready. A channel change brings a new
+    // <video>, picked up here.
     function applyVolumeBoost() {
         playerSound.start();
     }
 
     function setVolumeBoost(b, save) {
         b = Math.min(5, Math.max(1, b));
-        // Nothing to boost on a player something else has routed. The saved
-        // boost is kept for the players where it works. The route itself has
-        // the last word: a browser may refuse it with nothing on the element
-        // to say so beforehand.
+        // Nothing to boost on a player routed elsewhere; the saved boost stays. The route has the last word: a
+        // browser may refuse it silently.
         if (b > 1) {
             const v = playerVideo();
             if (!boostBlock(v)) ensureBoostGraph();
@@ -1938,15 +1769,10 @@
         boostSaveTimer = setTimeout(() => { if (!retired) persist(); }, 500);
     }
 
-    // Moving Twitch's volume below 100% by hand turns the boost off. Twitch
-    // also moves it by itself: a stream starts muted at 0 while the browser
-    // blocks sound, and a new player starts at 50% (both seen live
-    // 2026-12-23, and each used to delete the saved boost on page load).
-    // Then the boost only rests until Twitch is back at 100%, unless it is
-    // the user who takes it there: that is a new choice, made without boost.
+    // Dragging Twitch's volume below 100% turns the boost off. Twitch moves it by itself too (muted at 0 while sound is
+    // blocked, 50% on a new player), so then the boost only rests until 100% returns, unless the user takes it there.
     function settleBoost(v) {
-        // The keys that move the volume also scroll the page: only a volume that moved
-        // counts, and not the level Twitch puts on a new player before it plays.
+        // Volume keys also scroll: only a volume that moved counts, not the level a new player gets before it plays.
         const moved = !!v && v === settledPlayer && v.currentTime !== 0 && v.volume !== settledVolume;
         settledPlayer = v;
         settledVolume = v && v.volume;
@@ -1955,14 +1781,12 @@
         // Under a profile's boost the saved one is not what is heard on this channel.
         const byUser = moved && profileVolumeBoost == null &&
             (volumePointerDown || Date.now() - volumeMovedAt < 1500);
-        // Away from 100%, or back to it. In between the boost only rests here,
-        // and may be in use in another tab.
+        // Away from 100%, or back to it. In between the boost only rests here, and may be in use in another tab.
         if (byUser && full === boostResting) setVolumeBoost(1, true);
         boostResting = !full && baseBoost() > 1;
     }
 
-    // Shortcuts from "Input actions" step the volume in player-controls.js.
-    // While a boost is on they step the boost, as the wheel does.
+    // Volume shortcuts step the boost while it is on, as the wheel does.
     function onVolumeStep(event) {
         const detail = event && event.detail;
         if (retired || !detail || detail.site !== 'twitch') return;
@@ -1978,8 +1802,7 @@
     }
     document.addEventListener('ytb-volume-step', onVolumeStep);
 
-    // The user's own moves of Twitch's volume: its slider, by mouse and by the
-    // keys a slider takes. Not the mute button: a mute keeps the boost.
+    // The user's own moves: the slider by mouse and keys. Not mute: a mute keeps the boost.
     function onVolumePointerDown(e) {
         const slider = !retired && volumeSlider();
         const cell = slider && slider.parentElement;
@@ -2029,8 +1852,7 @@
 
     function ensureBoostSlider() {
         let existing = document.getElementById('ytbtw-boost');
-        // A slider built by an updated-away copy of this add-on has listeners
-        // bound to that copy: rebuild it as ours.
+        // A slider built by an updated-away copy of this add-on has listeners bound to that copy: rebuild it as ours.
         if (existing && existing.dataset.ytbtwOwner !== INSTANCE_ID) {
             existing.remove();
             existing = null;
@@ -2090,16 +1912,9 @@
         updateBoostUI();
     }
 
-    /* ---- scroll over the player for volume ---------------------------
-     * Twitch does nothing with the wheel over its player. It also does not
-     * notice a volume written to the <video> element: the sound changes,
-     * but its slider stays where it was, nothing is saved, and a reload
-     * brings the old level back. A change made through its own slider moves
-     * the slider, is saved (localStorage "volume") and unmutes a muted
-     * player (all verified live 2026-11-27, signed out). So the wheel and
-     * the boost slider set the volume through that slider, and write the
-     * element only when the player has none or did not take the change.
-     * ------------------------------------------------------------------ */
+    // Scroll over the player for volume. Twitch ignores a volume written to the <video> (slider unchanged, nothing
+    // saved), so the wheel and the boost slider go through its slider (saved as localStorage "volume", unmutes), and
+    // write the element only when the player has none or ignored the change.
     function volumeSlider() {
         return document.querySelector('input[data-a-target="player-volume-slider"]');
     }
@@ -2115,9 +1930,8 @@
         const slider = volumeSlider();
         if (v.muted ? level === 0 : at(v.volume) && (!slider || at(parseFloat(slider.value)))) return;
         if (slider) {
-            // A content script's write lands on the input's own setter, past
-            // the value tracker React keeps on the page's side, so React sees
-            // a new value when the event arrives and runs Twitch's handler.
+            // A content script's write passes React's value tracker, so React sees a new value and runs Twitch's
+            // handler.
             try {
                 slider.value = String(level);
                 slider.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2146,9 +1960,8 @@
         volOverlayTimer = setTimeout(() => el.classList.remove('ytbtw-show'), 900);
     }
 
-    // The listener sits on the player, not the document: a non-passive wheel
-    // listener makes the browser wait for this script before every scroll it
-    // covers. Twitch keeps one player element across in-page navigation.
+    // On the player, not document: a non-passive wheel listener delays every scroll. The player element survives
+    // navigation.
     function ensureWheelListener() {
         const v = !retired && settings.twEnabled && settings.twWheelVolume ? playerVideo() : null;
         const player = v && v.closest ? v.closest('[data-a-target="video-player"]') : null;
@@ -2158,19 +1971,15 @@
         if (player) player.addEventListener('wheel', onPlayerWheel, { capture: true, passive: false });
     }
 
-    // Only the player someone is watching. The featured stream on the front
-    // page tops a page people scroll, and the mini player floats over the
-    // page being browsed; Twitch names both on the player element (verified
-    // live 2026-11-27: data-a-player-type "frontpage" and "site_mini", and
-    // data-a-player-state "mini" on the mini player's frame).
+    // Only the watched player: not the front-page featured stream nor the mini player (data-a-player-type
+    // "frontpage", "site_mini").
     function wheelVolumeApplies(player) {
         const type = player.getAttribute('data-a-player-type');
         return type !== 'frontpage' && type !== 'site_mini' && !player.closest(
             '[data-a-player-state="mini"], [data-a-target="front-page-carousel"], .front-page-carousel');
     }
 
-    // Menus, dialogs and this add-on's chat overlay sit inside the player and
-    // scroll by themselves.
+    // Menus, dialogs and this add-on's chat overlay sit inside the player and scroll by themselves.
     function wheelBelongsToPanel(target, player) {
         if (!target || !target.closest) return false;
         const panel = target.closest(
@@ -2185,11 +1994,10 @@
         return false;
     }
 
-    // One step per wheel notch. A touchpad, and every wheel in Chromium,
-    // reports pixels in many small events: those add up to a step.
-    // A notch is 3 lines or more on Windows and Linux (fractions from a
-    // high-resolution wheel), and may be a single one on macOS. Where the system
-    // is set to fewer, two or three notches make a step, however slowly they come.
+    // One step per notch. Touchpads, and every wheel in Chromium, report pixels in small events that add up to a
+    // step.
+    // A notch is 3 lines or more on Windows and Linux, maybe 1 on macOS; with fewer, two or three notches make a
+    // step.
     function wheelLines() {
         return typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || '') ? 1 : 3;
     }
@@ -2205,8 +2013,7 @@
         return step;
     }
 
-    // Scroll over the player to change volume: Twitch's own up to 100%, the
-    // boost from there to 500%.
+    // Scroll over the player to change volume: Twitch's own up to 100%, the boost from there to 500%.
     function onPlayerWheel(e) {
         if (retired || e.ctrlKey) return;
         if (!settings.twEnabled || !settings.twWheelVolume) return;
@@ -2214,16 +2021,14 @@
         const v = playerVideo();
         if (!player || !v || !player.contains(v) || !wheelVolumeApplies(player)) return;
         if (wheelBelongsToPanel(e.target, player)) return;
-        // Before any delta: Firefox answers in lines only to a page that asks for
-        // the mode first, and then does so for every later listener too.
+        // Before any delta: Firefox answers in lines only to a page that asks for the mode first.
         const mode = e.deltaMode;
         if (!e.deltaY) return;
         e.preventDefault();
         e.stopPropagation();
         const step = wheelSteps(e, mode);
         if (!step) return;
-        // On a player something else has routed the wheel stops at 100%, and
-        // the saved boost is left as it is.
+        // On a player something else has routed the wheel stops at 100%, and the saved boost is left as it is.
         const block = boostBlock(v);
         const savedBoost = settings.twVolumeBoost || 1;
         const boosting = !block && wantedBoost() > 1 && !v.muted && atFullVolume(v);
@@ -2249,12 +2054,7 @@
         updateBoostUI();
     }
 
-    /* ---- third-party emote picker ------------------------------------
-     * A button next to Twitch's own emote picker opens a searchable panel
-     * of the loaded BTTV/FFZ/7TV emotes (channel + global). Clicking one
-     * types its name into the chat input; other third-party-emote users
-     * see it rendered.
-     * ------------------------------------------------------------------ */
+    // Third-party emote picker beside Twitch's: searchable, channel and global; a click types the name into chat.
     function ensureEmotePicker() {
         const anchor = document.querySelector('button[data-a-target="emote-picker-button"]');
         const existing = document.getElementById('ytbtw-picker-btn');
@@ -2374,9 +2174,7 @@
         document.addEventListener('pointerdown', emotePanelOutside, true);
     }
 
-    /* ==================================================================
-     * 6c. Clip download (clip pages only — clips are plain MP4s).
-     * ================================================================== */
+    // 6c. Clip download (clip pages only: clips are plain MP4s).
     function isClipPage() {
         if (IS_CLIPS_HOST) return /^\/[A-Za-z0-9][\w-]*$/.test(location.pathname) && !location.pathname.startsWith('/create');
         return /^\/[^/]+\/clip\//.test(location.pathname);
@@ -2429,10 +2227,7 @@
         setTimeout(() => { btn.disabled = false; btn.textContent = '⬇ Download clip'; }, 3000);
     }
 
-    /* ==================================================================
-     * 6d. Screenshot: grab the current frame off the <video> (Twitch plays
-     * through MSE, so the canvas isn't tainted).
-     * ================================================================== */
+    // 6d. Screenshot: grab the current frame off the <video> (Twitch plays through MSE, so the canvas isn't tainted).
     function currentChannelLogin() {
         return loginFromHref('/' + (location.pathname.split('/')[1] || ''));
     }
@@ -2464,11 +2259,7 @@
         }
     }
 
-    /* ==================================================================
-     * 6e. Speed hotkeys on VODs and clips ([ slower, ] faster, \ reset).
-     * Live streams are left alone — changing the rate there only fights
-     * the latency buffer.
-     * ================================================================== */
+    // 6e. Speed hotkeys on VODs and clips ([ ] \). Not live: there the rate only fights the latency buffer.
     function isSpeedablePage() {
         return /^\/videos\/\d+/.test(location.pathname) || isClipPage();
     }
@@ -2493,20 +2284,11 @@
         toast('Speed ' + r + '×', '');
     }, true);
 
-    /* ==================================================================
-     * 6f. Stream uptime chip next to the viewer count.
-     * The start time comes from the Apollo cache reached through a React
-     * fiber (same page-world plumbing as the chat editor). The SSR LD+JSON
-     * block no longer carries it (verified live 2026-10: an @graph
-     * ProfilePage without `publication`). Best-effort — when the cache
-     * yields no time, no chip is shown.
-     * ================================================================== */
+    // 6f. Uptime chip by the viewer count. The start time comes from the Apollo cache (the SSR LD+JSON no longer has
+    // it); no time, no chip.
     let uptimeCache = { login: null, start: 0, at: 0 };
 
-    // The stream start time sits in Twitch's Apollo cache, reachable only
-    // from the page world; page-twitch.js walks the fiber tree there and
-    // answers over the bridge. The reply goes into the uptime cache below, so
-    // the chip appears, or follows a new stream, on the next pass.
+    // page-twitch.js walks the fiber tree for it and answers over the bridge; the chip appears on the next pass.
     const pageStreamStarts = Object.create(null);
     const pageStreamStartAskedAt = Object.create(null);
     function streamStartFromApollo(login) {
@@ -2542,8 +2324,7 @@
             if (existing) existing.remove();
             return;
         }
-        // Twitch's own data can arrive after the first look: ask again soon,
-        // and rarely once a page has shown that it never has a start time.
+        // Twitch's data can come late: ask again soon, and rarely once a page showed it has none.
         const same = uptimeCache.login === login;
         const misses = same ? uptimeCache.misses || 0 : 0;
         const maxAge = !misses ? 300000 : misses < 12 ? 5000 : 60000;
@@ -2566,12 +2347,7 @@
         chip.textContent = '⏱ ' + formatUptime(Date.now() - uptimeCache.start);
     }
 
-    /* ==================================================================
-     * 6g. Sidebar hover previews: a live thumbnail (Twitch's own preview
-     * CDN, refreshed server-side every few minutes) floats next to the
-     * side-nav entry under the cursor. Image-only, so no extra bandwidth
-     * beyond one JPEG per hover.
-     * ================================================================== */
+    // 6g. Sidebar hover previews: Twitch's live preview JPEG beside the entry under the cursor, one image per hover.
     let previewTimer = null;
 
     function hidePreview() {
@@ -2623,9 +2399,7 @@
     // The sidebar sits at the window's edge: nothing is moused over after that.
     document.addEventListener('mouseout', (e) => { if (!e.relatedTarget) hidePreview(); }, true);
 
-    /* ==================================================================
-     * 7. Toast
-     * ================================================================== */
+    // 7. Toast
     let toastTimer = null;
     function toast(message, accent, onUndo) {
         let el = document.getElementById('ytbtw-toast');
@@ -2662,16 +2436,13 @@
         toastTimer = setTimeout(() => el.classList.remove('ytbtw-show'), onUndo ? 5000 : 2600);
     }
 
-    /* ==================================================================
-     * 8. Context-menu actions relayed from the background script
-     * ================================================================== */
+    // 8. Context-menu actions relayed from the background script
     document.addEventListener('contextmenu', (e) => {
         if (retired) return;
         lastContextTarget = e.target;
     }, true);
 
-    // Only a link to Twitch itself names a channel: chat is full of links like
-    // "twitter.com/name", and what follows clips.twitch.tv/ is a clip.
+    // Only a twitch.tv link names a channel (chat has "twitter.com/name"; clips.twitch.tv/ is a clip).
     function loginFromLink(a) {
         try {
             const url = new URL(a.getAttribute('href') || '', location.origin);
@@ -2695,16 +2466,10 @@
         return IS_CLIPS_HOST ? null : loginFromHref('/' + location.pathname.split('/')[1]);
     }
 
-    /* Which category a right-click means (verified live 2026-11-01). The
-     * target's own category link wins. Otherwise the card it sits on decides:
-     * a thumbnail, title, padding or tag pill (the "IRL" pill on Browse cards
-     * is a sibling <button>, not inside a link) means that card's category,
-     * and must never fall through to the page's: on a channel page that
-     * would block the watched stream's category instead. Sidebar cards show
-     * their category as plain text only, so the name is looked up against a
-     * category link elsewhere on the page. Home-page shelf headings such as
-     * "Just Chatting & IRL" link to /directory/collection/…, a curated mix of
-     * categories the page never lists, so those get their own message. */
+    // Which category a right-click means: the target's own category link, else its card's (thumbnail, title, tag pill),
+    // never the page's (on a channel page that would be the stream's). Sidebar cards name it as text, looked up against
+    // category links on the page. Home shelf headings link to curated /directory/collection/ mixes: their own
+    // message.
     const CATEGORY_LINK_SEL = 'a[href^="/directory/category/"], a[href^="/directory/game/"]';
     const CATEGORY_CARD_SEL = 'article, .side-nav-card, [data-a-target="front-page-carousel"]';
     const COLLECTION_PATH_RE = /^\/directory\/collection\/[^/?#]+/;
@@ -2715,9 +2480,8 @@
     }
 
     function categoryLinkName(link, scope) {
-        // Shelf cards wrap name, tag and viewer count in one link, and the
-        // name is its first titled element. Browse box art is image-only, so
-        // fall back to a link with the same href that has text.
+        // Shelf cards: the name is the link's first titled element. Browse box art is image-only: a same-href link
+        // with text.
         const titled = link.querySelector('[title]');
         if (titled) return titled.getAttribute('title').trim().slice(0, 80);
         const href = link.getAttribute('href');
@@ -2813,11 +2577,8 @@
         }
     });
 
-    /* ==================================================================
-     * 9. Incremental main pass + boot
-     * ================================================================== */
-    // A profile's boost applies while its channel plays. A channel whose
-    // profile has none goes back to the user's own boost.
+    // 9. Incremental main pass + boot
+    // A profile's boost applies while its channel plays; a channel whose profile has none gets the user's own boost.
     function applyPlaybackProfile(detail) {
         const wanted = detail && detail.volumeBoost != null ? Number(detail.volumeBoost) : null;
         if (wanted !== null && !Number.isFinite(wanted)) return;
@@ -2870,7 +2631,8 @@
             hidePreview();
             return;
         }
-        if (scan) scanCards(document, true);
+        // Cached decisions hold: their keys cover every input, and a filter change resets the caches (rebuildDerived).
+        if (scan) scanCards(document, false);
         pauseCarousel();
         runClaims();
         applyVolumeBoost();
@@ -2972,9 +2734,7 @@
         runAll(true);
         if (twitchExperience) twitchExperience.processRoot(document);
 
-        // Keep claims reliable in background tabs, but visible-tab maintenance
-        // no longer performs a document-wide article/sidebar scan. Only
-        // incomplete shells retained in the bounded recovery queue are revisited.
+        // Claims stay reliable in background tabs; visible tabs revisit only shells in the bounded recovery queue.
         startLifecycleInterval(() => {
             if (retired) return;
             runClaims();
@@ -2984,8 +2744,7 @@
             if (twitchExperience) twitchExperience.maintenance();
         }, 2500);
 
-        // SPA navigation gets one deliberate full classification pass. Ordinary
-        // hydration and list appends remain mutation-driven and incremental.
+        // SPA navigation gets one full pass; hydration and appends stay mutation-driven.
         let lastHref = location.href;
         startLifecycleInterval(() => {
             if (retired || location.href === lastHref) return;
@@ -3078,8 +2837,7 @@
             }, 1500);
             return;
         }
-        // Opened by the background script purely to auto-claim drops: this
-        // instance claims and then asks to be closed (see maybeCloseInventoryTab).
+        // Opened by the background only to claim drops: claims, then asks to be closed (see maybeCloseInventoryTab).
         if (onInventory() && location.hash === AUTOCLAIM_HASH) {
             inventoryArmedAt = Date.now();
         }

@@ -1,40 +1,12 @@
-/* ==================================================================
- * Chromium-only MAIN-world helper for Twitch page-internals features.
- *
- * Chromium content scripts cannot see page-world objects — React
- * fibers, the Apollo cache, or the page's WebSocket — so twitch.js
- * relays this work here over postMessage (on Firefox it reaches them
- * directly via wrappedJSObject; this file is not in the Firefox
- * manifest).
- *
- * Installed synchronously at document_start:
- *   Anonymous chat — when twitch.js has mirrored the toggle into
- *   localStorage ("ytbtw-anon" = "1"), WebSocket.prototype.send is
- *   patched before Twitch's own scripts run so the chat connection
- *   authenticates as an anonymous justinfan user. The mirror only
- *   follows while a Twitch page is open, so twitch.js also sends the
- *   setting itself, as soon as it has read it.
- *
- * Message handlers (all but the first answered on the same window):
- *   ytbtw-anon           { on }                the setting for anonymous
- *                                              chat.
- *   ytbtw-chat-insert    { token, text }       insert text through the
- *                                              Slate editor on the chat
- *                                              input's React fiber.
- *   ytbtw-chat-complete  { token, del, text }  delete `del` characters
- *                                              back, then insert `text`
- *                                              (emote tab-completion).
- *                        Both answer { type: "ytbtw-chat-done", token, ok }.
- *   ytbtw-channel-id-req                       numeric channel id off the
- *                                              chat input's fiber; answers
- *                                              { type: "ytbtw-channel-id", id }.
- *   ytbtw-stream-start-req { login }           stream start time from the
- *                                              Apollo cache; answers
- *                                              { type: "ytbtw-stream-start",
- *                                                login, start }.
- *
- * Runs in the page world: no extension APIs, no storage access.
- * ================================================================== */
+// MAIN-world helper for Twitch internals isolated content scripts can't see (React fibers, Apollo cache, WebSocket).
+// At document_start: anonymous chat patches WebSocket.prototype.send when localStorage "ytbtw-anon" is "1".
+// Messages from twitch.js (all but the first answered on this window):
+//   ytbtw-anon {on}                     the anonymous-chat setting
+//   ytbtw-chat-insert {token, text}     insert through the chat input's Slate editor
+//   ytbtw-chat-complete {token,del,text} delete `del` characters, then insert
+//                                       (both answer ytbtw-chat-done {token, ok})
+//   ytbtw-channel-id-req                -> ytbtw-channel-id {id}, from the chat input's fiber
+//   ytbtw-stream-start-req {login}      -> ytbtw-stream-start {login, start}, from the Apollo cache
 (function () {
     'use strict';
 
@@ -63,6 +35,14 @@
         setAnonChat(localStorage.getItem('ytbtw-anon') === '1');
     } catch (e) { /* localStorage unavailable: twitch.js has the last word */ }
 
+    // A reached cap means Twitch's tree changed shape and the feature is off: say so once per search.
+    const capsReached = new Set();
+    function capReached(what) {
+        if (capsReached.has(what)) return;
+        capsReached.add(what);
+        console.warn('[YT/Twitch Enhancer] ' + what + ': search limit reached, so this feature does nothing here.');
+    }
+
     /* ---- Slate editor via the chat input's React fiber ---- */
     function chatEditor() {
         try {
@@ -78,6 +58,7 @@
                 }
                 node = node.return;
             }
+            if (node) capReached('Chat editor');
         } catch (e) { /* ignore */ }
         return null;
     }
@@ -94,6 +75,7 @@
                 if (p && (p.channelID || p.channelId)) return String(p.channelID || p.channelId);
                 node = node.return;
             }
+            if (node) capReached('Channel ID');
         } catch (e) { /* ignore */ }
         return null;
     }
@@ -119,7 +101,10 @@
                 if (node.child) queue.push(node.child);
                 if (node.sibling) queue.push(node.sibling);
             }
-            if (!client) return 0;
+            if (!client) {
+                if (queue.length) capReached('Stream start');
+                return 0;
+            }
             const entries = client.cache.extract();
             for (const key of Object.keys(entries)) {
                 const val = entries[key];

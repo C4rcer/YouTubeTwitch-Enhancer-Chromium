@@ -1,23 +1,12 @@
-/* ------------------------------------------------------------------
- * Always-on layout fix: flatten rich-grid-row wrappers so that
- * removing tiles (Shorts / watched / blocked channels) lets the
- * flex grid reflow with no empty slots. Harmless when nothing is
- * removed.
- * ------------------------------------------------------------------ */
+/* display:contents on rich-grid rows lets the grid reflow over removed tiles with no empty slots. */
 ytd-rich-grid-row,
 ytd-rich-grid-row > #contents {
     display: contents !important;
 }
 
-/* ------------------------------------------------------------------
- * Pre-paint filtering gate. content.js sets the root attribute
- * synchronously at document_start and clears it after settings, watched
- * history, and the first filter pass are ready (or after a three-second
- * fail-open if initialization stalls). Later YouTube insertions are
- * given the pending class inside MutationObserver callbacks. visibility keeps
- * each card's geometry intact while it is being classified, preventing the
- * continuation sentinel from racing ahead and reducing visible pop-in.
- * ------------------------------------------------------------------ */
+/* Anti-flash gate: the root attribute is set at document_start and cleared once settings, watched history and the
+   first pass are ready (or after 3 s). New cards get the pending class in the observer; visibility keeps their
+   geometry, so the continuation sentinel doesn't race ahead. */
 html[data-ytb-filter-boot] :is(
     ytd-rich-section-renderer,
     ytd-rich-shelf-renderer,
@@ -67,18 +56,12 @@ html[data-ytb-filter-boot] :is(
     visibility: hidden !important;
 }
 
-/* ------------------------------------------------------------------
- * Hidden tiles. We HIDE rather than remove() filtered tiles: removing
- * Polymer-managed nodes makes YouTube re-stamp/re-fetch them, which on a
- * heavily-watched channel turns into a DOM-churn + continuation-request
- * storm. Keeping the node hidden in place avoids fighting the renderer.
- * ------------------------------------------------------------------ */
+/* Hide, not remove(): removed Polymer nodes are re-stamped and re-fetched, a churn storm on a big channel. */
 html:not([data-ytb-reveal]) .ytb-removed {
     display: none !important;
 }
 
-/* Reveal (audit) mode: instead of hiding, dim the tile and outline it so the
- * user can see exactly what the extension filtered and why it's gone. */
+/* Audit mode: dimmed and outlined instead of hidden. */
 html[data-ytb-reveal] .ytb-removed {
     opacity: 0.35 !important;
     outline: 2px dashed #ff4d4d !important;
@@ -88,9 +71,7 @@ html[data-ytb-reveal] .ytb-removed:hover {
     opacity: 0.8 !important;
 }
 
-/* ------------------------------------------------------------------
- * Volume / boost readout shown when scrolling over the player.
- * ------------------------------------------------------------------ */
+/* Volume readout while scrolling over the player. */
 #ytb-vol-overlay {
     position: absolute;
     top: 12px;
@@ -109,11 +90,7 @@ html[data-ytb-reveal] .ytb-removed:hover {
     opacity: 1;
 }
 
-/* ------------------------------------------------------------------
- * Inline volume-boost slider: sits right after YouTube's own volume
- * control in the player's left controls. Only visible while the native
- * volume is at 100%; extends it 100–500% via Web Audio boost.
- * ------------------------------------------------------------------ */
+/* Boost slider after YouTube's volume control, shown while native volume is at 100%; 100-500%. */
 #ytb-boost-slider {
     display: inline-flex;
     align-items: center;
@@ -142,8 +119,7 @@ html[data-ytb-reveal] .ytb-removed:hover {
 #ytb-boost-slider.ytb-boosting .ytb-bs-label {
     color: #ffd24d;
 }
-/* Something else already routes this player's sound: the slider can't be
- * used, and its tooltip says why. */
+/* Another route has this player's sound: the slider is disabled, its tooltip says why. */
 #ytb-boost-slider.ytb-blocked input[type="range"] {
     opacity: 0.4;
     cursor: not-allowed;
@@ -153,19 +129,14 @@ html[data-ytb-reveal] .ytb-removed:hover {
     cursor: help;
 }
 
-/* ------------------------------------------------------------------
- * Cinema mode: four dark strips laid around the player's rectangle
- * (geometry set inline by updateCinema).
- * ------------------------------------------------------------------ */
+/* Cinema mode: four strips around the player (geometry inline, from updateCinema). */
 #ytb-dim > div {
     position: fixed;
     background: rgba(0, 0, 0, 0.94);
     z-index: 9999998;
     cursor: pointer;
 }
-/* Extra player buttons (compressor / A-B loop / screenshot / cinema).
- * Flat SVG icons on a 24x24 viewBox, scaled to the button box exactly like
- * YouTube's own; active state tints the icon amber. */
+/* Extra player buttons: 24x24 SVG icons scaled like YouTube's; active is amber. */
 .ytb-extra-btn {
     vertical-align: top;
 }
@@ -183,16 +154,13 @@ html[data-ytb-reveal] .ytb-removed:hover {
     fill: #ffd24d;
     opacity: 1;
 }
-/* SponsorBlock shield turns green when the current video has community
- * segments (mirrors the official extension's "this video has segments"
- * cue). The panel-open amber state (.ytb-on) still wins so an open panel
- * reads as active. */
+/* SponsorBlock shield: green with segments; the open-panel amber (.ytb-on) wins. */
 .ytb-sb-btn.ytb-sb-has:not(.ytb-on) svg path {
     fill: #00d400;
     opacity: 1;
 }
 
-/* Post-skip SponsorBlock notice with the Unskip escape hatch. */
+/* Post-skip notice with Unskip. */
 #ytb-sb-notice {
     position: absolute;
     top: 12px;
@@ -243,7 +211,7 @@ html[data-ytb-reveal] .ytb-removed:hover {
     opacity: 1;
 }
 
-/* SponsorBlock creation & voting panel (opened from the player button). */
+/* SponsorBlock creation and voting panel. */
 #ytb-sb-panel {
     position: absolute;
     right: 12px;
@@ -365,9 +333,7 @@ html[data-ytb-reveal] .ytb-removed:hover {
     font: inherit;
 }
 
-/* Return YouTube Dislike count appended to the (icon-only) dislike button.
- * The modern dislike button is a fixed-width icon circle, so it has to be
- * widened for the count to show (verified live 2026-07). */
+/* Return YouTube Dislike count: the modern dislike button is a fixed-width circle, widened for it. */
 button.ytb-ryd-btn {
     width: auto !important;
     padding-right: 16px !important;
@@ -379,8 +345,7 @@ button.ytb-ryd-btn {
     line-height: 1;
 }
 
-/* SponsorBlock "has segments" badge in the top-left of a video thumbnail
- * (mirrors the official extension's thumbnail labels). */
+/* SponsorBlock "has segments" thumbnail badge, top left. */
 .ytb-sb-badge {
     position: absolute;
     top: 4px;
@@ -407,7 +372,7 @@ button.ytb-ryd-btn {
     fill: #fff;
 }
 
-/* SponsorBlock segment markers on the player progress bar. */
+/* Segment markers on the progress bar. */
 #ytb-sb-markers {
     position: absolute;
     inset: 0;
@@ -420,11 +385,7 @@ button.ytb-ryd-btn {
     opacity: 0.7;
 }
 
-/* ------------------------------------------------------------------
- * Channel-page stats line: "Watched N / total  ·  Hidden M". Injected as
- * its own row directly under the channel header's metadata, matching that
- * row's font/colour so it reads as native secondary text.
- * ------------------------------------------------------------------ */
+/* "Watched N / total · Hidden M" under the channel header's metadata, in its font and colour. */
 #ytb-channel-stats {
     display: flex;
     align-items: center;
@@ -447,9 +408,7 @@ button.ytb-ryd-btn {
     opacity: 0.6;
 }
 
-/* ------------------------------------------------------------------
- * Toast shown by the content script (e.g. "Blocked channel: …").
- * ------------------------------------------------------------------ */
+/* Content-script toast. */
 #ytb-toast {
     position: fixed;
     left: 50%;
@@ -487,7 +446,7 @@ button.ytb-ryd-btn {
     cursor: pointer;
     vertical-align: middle;
 }
-/* A message that has faded away must not leave buttons that still work. */
+/* A faded message must not leave working buttons. */
 #ytb-toast:not(.ytb-show) .ytb-undo,
 #ytb-sb-notice:not(.ytb-show) button {
     visibility: hidden;
@@ -496,11 +455,7 @@ button.ytb-ryd-btn {
     background: rgba(62, 166, 255, 0.15);
 }
 
-/* ------------------------------------------------------------------
- * "Block channel" row injected into YouTube's native 3-dot fly-out.
- * Styled to match native menu items (yt root font-size is 10px, so
- * 1.4rem = 14px).
- * ------------------------------------------------------------------ */
+/* "Block channel" row in YouTube's 3-dot menu, like native items (root font-size 10px, so 1.4rem = 14px). */
 .ytb-menu-item {
     display: flex;
     align-items: center;
@@ -540,12 +495,9 @@ button.ytb-ryd-btn {
     flex: 1 1 auto;
 }
 
-/* ------------------------------------------------------------------
- * Blackout: a blocked channel's page / video is replaced with a black
- * panel. Recommendations (#secondary) on watch pages are left intact.
- * ------------------------------------------------------------------ */
+/* Blackout: a blocked channel's page or video becomes a black panel; watch-page suggestions (#secondary) stay. */
 
-/* Watch page: hide the player + metadata + comments column content. */
+/* Watch page: player, metadata and comments. */
 ytd-watch-flexy.ytb-blackout #primary-inner > *:not(#ytb-blackout-panel) {
     display: none !important;
 }
@@ -555,15 +507,13 @@ ytd-watch-flexy.ytb-blackout ytd-player {
     display: none !important;
 }
 
-/* m.youtube.com watch page: single column, so hide everything in ytm-watch
- * except our panel (recommendations live in the same column). */
+/* m.youtube.com: one column, so everything in ytm-watch but our panel. */
 ytm-watch.ytb-blackout > *:not(#ytb-blackout-panel) {
     display: none !important;
 }
 
-/* Channel page: hide everything in the active browse view (header, tabs,
- * content) except our panel. Direct-child hiding is resilient to YouTube's
- * changing header markup; the deeper selectors are belt-and-braces. */
+/* Channel page: everything in the active browse but our panel. Direct children survive header markup changes; the
+   deeper selectors cover older layouts. */
 ytd-browse.ytb-blackout > *:not(#ytb-blackout-panel),
 ytm-browse.ytb-blackout > *:not(#ytb-blackout-panel),
 ytd-browse.ytb-blackout #page-header,

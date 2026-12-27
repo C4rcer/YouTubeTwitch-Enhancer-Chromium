@@ -1,11 +1,5 @@
-/* ==================================================================
- * YouTube/Twitch Enhancer - transcript workspace and local collections
- *
- * This module is intentionally dependency-free and can be loaded as a
- * standalone YouTube content script. Pure helpers are exported for tests.
- * No YouTube/private API or extension-owned backend is used: transcript,
- * chapter, and channel identities are read from the rendered page only.
- * ================================================================== */
+// Transcript workspace and local collections. Dependency-free, pure helpers exported for tests; reads the rendered
+// page only.
 (function (root, factory) {
     'use strict';
 
@@ -246,8 +240,7 @@
         return /^\d+(?:\.\d{2})+$/.test(value) ? value.replace(/\./g, ':') : value;
     }
 
-    // Styled captions carry zero-width characters, and their words twice: once for
-    // the outline, once for the filling (seen live 2026-12-23).
+    // Styled captions carry zero-width characters, and their words twice: once for the outline, once for the filling.
     function plainWords(text) {
         const words = cleanText(text.replace(/[\u200b\ufeff]/g, ''));
         const half = words.slice(0, (words.length - 1) / 2);
@@ -358,8 +351,7 @@
         const listed = normalizeChapters(raw);
         if (listed.length) return listed;
 
-        // Chapters expanded in the rendered description are ordinary timestamp
-        // links. Restrict the fallback to watch-page description containers.
+        // Expanded description chapters are timestamp links: only in watch-page description containers.
         const descriptionRoots = queryAll(rootNode, ['#description', '#description-inline-expander']);
         for (const description of descriptionRoots) {
             let anchors = [];
@@ -427,8 +419,8 @@
         return !!(a && b && sameNormalizedChannel(a, b));
     }
 
-    // The rules themselves, for identities that are normalized already. Collections hold hundreds
-    // of channels, so the hot paths must not normalize both sides of every comparison again.
+    // The rules for already-normalized identities: collections hold hundreds of channels, so hot paths don't
+    // normalize again.
     const nameKeys = new WeakMap();
     function nameKey(channel) {
         if (!nameKeys.has(channel)) nameKeys.set(channel, searchKey(channel.name));
@@ -437,8 +429,7 @@
     function sameNormalizedChannel(a, b) {
         if (a.channelId && b.channelId) return a.channelId.toLocaleLowerCase() === b.channelId.toLocaleLowerCase();
         if (a.handle && b.handle) return a.handle === b.handle;
-        // Do not merge two explicitly different strong identities merely
-        // because their current display names happen to match.
+        // Two different strong identities never merge on an equal display name.
         if ((a.channelId && b.channelId) || (a.handle && b.handle)) return false;
         return !!(a.name && b.name && nameKey(a) === nameKey(b));
     }
@@ -1150,8 +1141,7 @@
                 activeButton.classList.add('is-active');
                 activeButton.setAttribute('aria-current', 'true');
                 const list = activeButton.closest('.ytb-yw-list');
-                // Not while the reader is in the list, and only the list itself: scrollIntoView
-                // also moves the page when the workspace is out of view.
+                // Not while the reader is in the list, and the list only: scrollIntoView also moves the page.
                 if (list && !list.matches(':hover') && !list.matches(':focus-within')) {
                     const top = activeButton.getBoundingClientRect().top - list.getBoundingClientRect().top;
                     if (top < 0 || top + activeButton.offsetHeight > list.clientHeight) {
@@ -1161,11 +1151,9 @@
             }
         }
 
-        // YouTube's own transcript section is the same in every language. A button elsewhere is
-        // known by its label only, by the word stem in YouTube's common languages ("transcri"
-        // covers en/fr/es/pt/nl, "transkrip" covers de/pl). It has to be in the description or
-        // among the video's actions, and never where a channel is named: a press on
-        // "Subscribe to Jazz Transcriptions." subscribes.
+        // YouTube's own transcript section is the same in every language. Elsewhere a button is known by its label stem
+        // ("transcri", "transkrip"), only in the description or the video actions, never where a channel is named (a
+        // press on "Subscribe to Jazz Transcriptions." subscribes).
         const TRANSCRIPT_LABEL_RE = /transcri|transkrip|trascrizion|расшифровк|文字起こし|스크립트/i;
 
         function renderedTranscriptButton() {
@@ -1178,8 +1166,8 @@
                     TRANSCRIPT_LABEL_RE.test(cleanText(candidate.getAttribute('aria-label') || candidate.textContent))) || null;
         }
 
-        // The address changes about a second before the page (seen live 2026-12-23).
-        // Until then the words, the chapters and the buttons are the previous video's.
+        // The address changes about a second before the page; until then words, chapters and buttons are the previous
+        // video's.
         function pageVideo() {
             const page = document.querySelector('ytd-watch-flexy[video-id]');
             return page ? page.getAttribute('video-id') : videoId();
@@ -1189,8 +1177,8 @@
             return pageVideo() === videoId();
         }
 
-        // The panels follow 0.1 to 0.2 s after the page. A press on YouTube's transcript
-        // button before that opened the words of the video before.
+        // The panels follow 0.1-0.2 s after the page; pressing YouTube's transcript button before that opened the
+        // previous words.
         const PAGE_SETTLE_MS = 700;
 
         function pageSettled() {
@@ -1331,8 +1319,8 @@
             return normalizeChannelIdentity({ channelId, handle: fromHref.handle, name: name || fromHref.name });
         }
 
-        // Everyone a card's video is by, the uploader first. YouTube's own data knows them all;
-        // the card itself names one at most, and a collaboration's says "A and 4 more".
+        // Everyone a card's video is by, uploader first: YouTube's data knows all; the card names one at most ("A and
+        // 4 more").
         function cardChannels(card) {
             const known = typeof YTBFeatures === 'undefined' ? []
                 : YTBFeatures.tileFacts(card).channels.map(normalizeChannelIdentity).filter(Boolean);
@@ -1360,8 +1348,7 @@
             const fromPath = parseChannelFromHref(location.pathname) || {};
             const header = channelHeader();
             const rendered = extractChannelIdentity(header) || {};
-            // The address says whose page it is. Today's header has no link to its own
-            // channel, only the name as a heading (seen live 2026-12-23).
+            // The address says whose page it is: today's header has the name as a heading, no link.
             return normalizeChannelIdentity({
                 channelId: fromPath.channelId || !fromPath.handle && rendered.channelId,
                 handle: fromPath.handle || rendered.handle,
@@ -1888,8 +1875,7 @@
             listen(document, TAKEOVER_EVENT, retire, true);
         } catch (e) { /* ignore */ }
 
-        // Remove stale DOM from an instance whose extension context died before
-        // it could process the takeover event.
+        // Remove stale DOM from an instance whose extension context died before it could process the takeover event.
         document.querySelectorAll('[' + OWNED_ATTR + ']').forEach(node => node.remove());
         restoreFilteredCards();
 

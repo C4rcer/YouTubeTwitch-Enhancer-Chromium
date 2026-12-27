@@ -907,3 +907,39 @@ test('after an update only the new copy takes the sound of a player that comes l
     for (const type of ['playing', 'pointerdown']) document.dispatchEvent({ type, target: video });
     assert.deepEqual([old, fresh].map(tab => tab.audio.routed.length), [0, 1]);
 });
+
+test('a page search that reaches its limit says so once, not on every request', () => {
+    const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+    const warnings = [], handlers = [];
+    let fiber = null;
+    for (let i = 0; i < 40; i++) fiber = { memoizedProps: {}, return: fiber };
+    const input = { '__reactFiber$x': fiber };
+    const window = { addEventListener: (type, fn) => handlers.push(fn), postMessage() {} };
+    window.window = window;
+    const context = vm.createContext(Object.assign(window, {
+        console: { warn: (...args) => warnings.push(args.join(' ')) }, localStorage: { getItem: () => null },
+        location: { origin: 'https://www.twitch.tv' }, document: { querySelector: () => input }, WebSocket: function () {}
+    }));
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'src', 'page-twitch.js'), 'utf8'), context);
+    const source = vm.runInContext('window', context);        // the page's own window, as e.source
+    for (let i = 0; i < 3; i++) handlers.forEach(fn => fn({ source, data: { type: 'ytbtw-chat-insert', token: i, text: 'hi' } }));
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /Chat editor/);
+});
+
+test('a navigation pass reuses card decisions instead of reading every card again', async () => {
+    const card = h('article', {}, h('a', { href: '/somebody' }, 'somebody'), h('h3', { title: 'A stream' }, 'A stream'));
+    const tab = await openTwitch({ body: [h('div', { class: 'tw-tower' }, h('div', {}, card))],
+        stored: { data: { twitchBlockedChannels: [{ login: 'other' }] } } });
+    let reads = 0;
+    const own = card.querySelectorAll.bind(card);
+    card.querySelectorAll = selector => { reads++; return own(selector); };
+    tab.goTo('/directory');
+    tab.advance(600);
+    const afterNavigation = reads;
+    tab.apply({ twitchBlockedChannels: [{ login: 'somebody' }] });
+    tab.runAll(true);
+    assert.ok(reads > afterNavigation, 'a filter change reads the card again');
+    assert.equal(afterNavigation, 1, 'the navigation pass only builds the cache key');
+    assert.ok(card.parentElement.classList.contains('ytbtw-removed'));
+});

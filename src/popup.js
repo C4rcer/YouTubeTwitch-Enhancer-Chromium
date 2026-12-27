@@ -83,9 +83,7 @@
         tabs[next].focus();
     }
 
-    // Pick the panel matching the site in the active tab. Tab URLs are only
-    // visible for hosts we hold permissions for; anything else (or an API
-    // hiccup) falls back to YouTube.
+    // The panel for the active tab's site. Tab URLs show only for our hosts; anything else falls back to YouTube.
     async function detectSite() {
         try {
             const tabs = await api.tabs.query({ active: true, currentWindow: true });
@@ -127,8 +125,7 @@
         els.twHideExt.checked = !!data.settings.twHideExtensions;
     }
 
-    // The threshold dropdown offers 70/80/90/95/100; a legacy install may hold
-    // another value, so surface it as an extra option rather than mis-snapping.
+    // The dropdown offers 70/80/90/95/100; a legacy value gets an extra option instead of snapping.
     function setThresholdValue(sel, val) {
         val = String(val);
         if (![...sel.options].some(o => o.value === val)) {
@@ -143,8 +140,7 @@
     const status = (msg, isErr) => YTB.say(els.status, msg, isErr, 5000);
     const twStatus = (msg, isErr) => YTB.say(els.twStatus, msg, isErr, 5000);
 
-    // Saves and redraws, then `say`s the message. When the browser refuses the
-    // write, the popup goes back to what is stored and says that instead.
+    // Saves, redraws, then `say`s the message; a refused write puts the popup back to what is stored and says so.
     async function commit(message, say) {
         try {
             data = await YTB.save(data);
@@ -230,8 +226,7 @@
         els.addBtn.addEventListener('click', addChannel);
         els.addInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') addChannel(); });
         els.exportBtn.addEventListener('click', doExport);
-        // Firefox closes this popup as soon as a file picker opens (bug
-        // 1292701), so the file is chosen on the settings page.
+        // Firefox closes the popup when a file picker opens (bug 1292701): the file is chosen on the settings page.
         els.importBtn.addEventListener('click', () => {
             api.tabs.create({ url: api.runtime.getURL('src/options.html#import-btn') }).catch(() => {});
             window.close();

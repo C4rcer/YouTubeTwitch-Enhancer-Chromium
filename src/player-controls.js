@@ -1,7 +1,4 @@
-/* ==================================================================
- * Cross-site configurable player input and playback-profile runtime.
- * Uses only HTMLMediaElement/page player APIs and local browser storage.
- * ================================================================== */
+// Configurable player input and playback profiles for both sites: media element and page player APIs, local storage.
 /* global browser, chrome, YTBFeatures */
 (function () {
     'use strict';
@@ -25,13 +22,11 @@
     let lastUrl = location.href;
     let profileApplying = false;
     let profileFieldsSignature = null;
-    // Profile passes put off while the player is still on the previous video:
-    // 25 passes 120 ms apart (3 s) cover the ~150 ms YouTube takes with room to spare.
+    // Profile passes deferred while the player is on the previous video: 25 x 120 ms covers YouTube's ~150 ms.
     const LIVE_WAIT_LIMIT = 25;
     let liveWaits = 0;
-    // What the profile was last applied to, and what the main player loaded
-    // since. An ad break loads the same video again, and a page opened under
-    // the miniplayer loads nothing: neither may undo a choice made by hand.
+    // What the profile was applied to and what loaded since: an ad break reloads the video, a miniplayer page loads
+    // nothing; neither undoes a hand choice.
     let appliedTo = '';                     // profile id | video id
     let mediaLoaded = false, adSince = false, mediaAt = 0;
     let videoRate = { key: '', rate: 0 };   // the speed last chosen on a video
@@ -131,10 +126,7 @@
             !/\/clip\//.test(location.pathname);
     }
 
-    // YouTube's player: true or false, or null while it is still on the
-    // previous video. Same rules as livePlayerState() in content.js: the
-    // player API's video data, and only when it describes the video in the
-    // URL; the time display's "ytp-live" switch when there is no API.
+    // YouTube live state, or null while on the previous video: as livePlayerState() in content.js.
     function youTubeLiveState() {
         const player = document.getElementById('movie_player');
         if (!player) return false;
@@ -160,9 +152,7 @@
         return null;
     }
 
-    // Chromium's isolated world cannot reach the page player API:
-    // page-quality.js answers a ytb-live-query DOM event with a ytb-live-data
-    // event (a JSON string) before dispatchEvent() returns.
+    // page-quality.js answers ytb-live-query with ytb-live-data before dispatchEvent() returns.
     function pageYouTubeLiveData() {
         let reply = '';
         const onReply = event => { if (typeof event.detail === 'string') reply = event.detail; };
@@ -180,8 +170,7 @@
         return null;
     }
 
-    // Speeding up a live stream races to the live edge and stalls, so
-    // profiles leave live speed alone on both sites.
+    // Speeding up a live stream races to the live edge and stalls, so profiles leave live speed alone on both sites.
     function liveStreamState() {
         return SITE === 'twitch' ? isLiveTwitch() : youTubeLiveState();
     }
@@ -219,12 +208,8 @@
         }
     }
 
-    // On YouTube the volume steps go through the player's own volume (0-100,
-    // what its slider shows). The element's volume differs from it because
-    // loudness normalization plays a loud master at 0.497 with the slider at
-    // 100% (verified live 2026-11 on NU75uz0b8EU). Returns the new percent.
-    // An active boost takes the step instead (content.js and twitch.js): it
-    // holds the site's own volume at 100%, so a step down would snap back.
+    // YouTube volume steps use the player's 0-100 (normalization keeps the element apart). Returns the new percent.
+    // An active boost takes the step instead (content.js, twitch.js): the site's volume is held at 100% then.
     function stepVolume(video, step) {
         const request = { site: SITE, step, percent: null };
         document.dispatchEvent(new CustomEvent('ytb-volume-step', { detail: request }));
@@ -253,12 +238,8 @@
                 }
             } catch (error) { /* step the element below */ }
         }
-        // Twitch does not notice a volume written to the element: its slider
-        // stays put, nothing is saved, and a reload brings the old level
-        // back. A change through its own slider moves it, is saved, and
-        // unmutes a muted player (verified live 2026-11-27). A content
-        // script's write to the input lands past the value tracker React
-        // keeps on the page's side, so React sees a new value with the event.
+        // Twitch ignores a volume written to the element: go through its slider (moves, saves, unmutes). A content
+        // script's write passes React's value tracker, so React sees it.
         const slider = SITE === 'twitch'
             ? document.querySelector('input[data-a-target="player-volume-slider"]') : null;
         if (slider) {
@@ -278,10 +259,8 @@
         return Math.round(video.volume * 100);
     }
 
-    // Chromium's isolated world cannot reach the page player API:
-    // page-quality.js answers ytb-volume-query (and ytb-volume-set, once it
-    // has set the level) with a ytb-volume-data event (a JSON string
-    // { volume }) before dispatchEvent() returns. Null without an answer.
+    // page-quality.js answers ytb-volume-query (and ytb-volume-set once done) with ytb-volume-data before
+    // dispatchEvent() returns. Null without an answer.
     function pageYouTubeVolume(setTo) {
         let reply = '';
         const onReply = event => { if (typeof event.detail === 'string') reply = event.detail; };
@@ -374,9 +353,8 @@
             showOsd('Volume ' + stepVolume(video, action === 'volumeDown' ? -5 : 5) + '%');
             return true;
         case 'mute': {
-            // YouTube's player keeps a state of its own: muted past it, its
-            // button and its own "m" are one press behind. Twitch's follows
-            // the element (both seen live 2026-12-24).
+            // YouTube's player keeps its own mute state (its button and "m" lag one press); Twitch's follows the
+            // element.
             const muted = !video.muted;
             if (SITE === 'youtube') clickFirst('#movie_player .ytp-mute-button');
             if (video.muted !== muted) video.muted = muted;
@@ -444,9 +422,7 @@
         event.stopImmediatePropagation();
     }
 
-    // One action per wheel notch. A touchpad, and every wheel in Chromium,
-    // reports pixels in many small events: those add up to a notch.
-    // (Same rule as wheelSteps() in content.js and twitch.js.)
+    // One action per notch; touchpad and Chromium pixels add up to one (as wheelSteps() in content.js and twitch.js).
     let wheelSum = 0, wheelSumAt = 0;
     function wheelNotch(event, mode) {
         if (mode === 2) return true;
@@ -466,8 +442,7 @@
 
     function onWheel(event) {
         if (retired || event.ctrlKey) return;      // Ctrl+wheel and a pinch zoom the page
-        // Before any delta: Firefox answers in lines only to a page that asks
-        // for the mode first, and then does so for every later listener too.
+        // Before any delta: Firefox answers in lines only to a page that asks for the mode first.
         const mode = event.deltaMode;
         if (!event.deltaY) return;
         // Resolve the shortcut first: finding the player measures layout.
@@ -482,11 +457,8 @@
         event.stopImmediatePropagation();
     }
 
-    // A non-passive wheel listener makes the browser wait for this script
-    // before every scroll it covers, so one exists only while a wheel shortcut
-    // is configured, and only on the player's parent. Capturing there still
-    // runs before content.js's own listener on #movie_player, so a configured
-    // shortcut keeps priority over scroll-for-volume.
+    // A non-passive wheel listener delays every scroll, so one exists only while a wheel shortcut is set, on the
+    // player's parent: capturing there runs before scroll-for-volume on #movie_player.
     let wheelTarget = null;
 
     function wheelShortcutsConfigured() {
@@ -510,7 +482,6 @@
         const player = document.getElementById('movie_player');
         const pageApi = player && (player.wrappedJSObject || player);
         if (!pageApi || typeof pageApi.getAvailableQualityLevels !== 'function') {
-            // Chromium's isolated world cannot reach the page player API;
             // page-quality.js repeats this selection in the MAIN world.
             if (player) {
                 window.postMessage(
@@ -561,8 +532,7 @@
 
     function applyProfile(force) {
         if (retired || !siteEnabled()) return;
-        // Runs on new media, navigation and binding edits: when the player
-        // or its shortcuts can have changed.
+        // Runs on new media, navigation and binding edits: when the player or its shortcuts can have changed.
         ensureWheelListener();
         const video = playerVideo();
         if (!video || video.readyState < 1) return;
@@ -600,8 +570,7 @@
             }
         }
         profileApplying = true;
-        // Still unknown after the wait: leave the speed alone rather than
-        // risk speeding up a live stream.
+        // Still unknown after the wait: leave the speed alone rather than risk speeding up a live stream.
         if (profile.speed !== null && live === false) {
             video.playbackRate = profile.speed;
         }
@@ -655,8 +624,7 @@
         return data && data.videoId || YTBFeatures.watchPageVideo(location) || '';
     }
 
-    // A speed change on the main player. Around a media load it is the
-    // browser's or YouTube's doing, not a choice: wait and see whether one follows.
+    // Around a media load a speed change is the browser's or YouTube's, not a choice: wait for what follows.
     function onRateChange(event) {
         const main = document.getElementById('movie_player');
         if (!main || !main.contains(event.target) || event.target.readyState < 1 ||
@@ -673,8 +641,7 @@
         if (profileApplying) return;
         if (event.type === 'loadedmetadata' || event.type === 'emptied') {
             if (SITE === 'youtube') {
-                // Other players share the page: only the one being watched
-                // means a new video.
+                // Other players share the page: only the one being watched means a new video.
                 const main = document.getElementById('movie_player');
                 if (event.target.closest(PREVIEWS) || (main && !main.contains(event.target) &&
                     !event.target.closest('#shorts-player'))) return;
@@ -687,9 +654,8 @@
         }
     }
 
-    // Only the playback-profile fields re-run the profile. Every other write to
-    // the shared record (a volume-wheel save, a hide in another tab, Twitch
-    // diagnostics) must leave a manual speed, caption or compressor change alone.
+    // Only profile fields re-run the profile: other writes (volume, hides, diagnostics) must not undo a manual speed,
+    // caption or compressor change.
     function profileFields(data) {
         return JSON.stringify([
             data.playbackProfiles,

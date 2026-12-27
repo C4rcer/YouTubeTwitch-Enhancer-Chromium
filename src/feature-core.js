@@ -1,8 +1,5 @@
-/* ==================================================================
- * Shared pure helpers for configurable controls, playback profiles and
- * resumable feature data. Loaded before common.js/content modules and also
- * exported under Node for dependency-free tests.
- * ================================================================== */
+// Pure shared helpers (controls, profiles, feature data), loaded first in every context and exported under Node for
+// tests.
 (function (root, factory) {
     'use strict';
     const api = factory();
@@ -26,11 +23,22 @@
     const MAX_HISTORY_CHARS = 600000;
     const MAX_HIDDEN_VIDEO_METADATA = 2000;
 
-    // The two bulky, rarely read records live outside the shared `data` key,
-    // so the frequent `data` writes, and the copy of the record every open
-    // tab receives on each one, stay small. Each key holds exactly what the
-    // `data` field of the same name held before 4.8.7.
+    // Two bulky, rarely read records live outside `data`, so `data` writes (sent to every tab) stay small. Same shape
+    // as the pre-4.8.7 fields.
     const HIDDEN_VIDEO_META_KEY = 'ytbHiddenVideoMeta';
+    // Shared keys: feature-core.js is the one file every context loads (content scripts, worker, pages); common.js
+    // re-exports them.
+    const STORAGE_KEY = 'data';
+    const SB_USER_ID_KEY = 'sbUserId';
+    const SYNC_STATUS_KEY = 'ytbSyncStatus';
+    const MAX_KEYWORD = 2000;
+    // Single-segment twitch.tv paths that are pages, not channel logins.
+    const TWITCH_RESERVED_PATHS = Object.freeze([
+        'directory', 'videos', 'downloads', 'p', 'search', 'settings',
+        'friends', 'subscriptions', 'inventory', 'wallet', 'drops',
+        'prime', 'turbo', 'jobs', 'store', 'following', 'moderator',
+        'popout', 'embed', 'team', 'collections', 'activity'
+    ]);
     const RECENT_ACTIONS_KEY = 'ytbRecentActions';
 
     const ACTION_CATALOGUE = Object.freeze([
@@ -331,8 +339,7 @@
         };
     }
 
-    // The handle in a channel address or in "@handle". Handles have letters of
-    // every script, percent-encoded in links.
+    // The handle in a channel address or "@handle": any script, percent-encoded in links.
     function handleFrom(text) {
         const match = String(text || '').match(/(?:^|[/\s])@([\p{L}\p{M}\p{N}_.\-\u00b7%]+)/u);
         if (!match) return '';
@@ -396,9 +403,7 @@
         };
     }
 
-    // Chromium hides the page's objects from content scripts. page-quality.js
-    // reads them in the page's own world, and answers before dispatchEvent()
-    // returns.
+    // page-quality.js reads the page objects in the MAIN world and answers before dispatchEvent() returns.
     function askPage(target, what) {
         let answer = '';
         const take = event => { answer = event.detail; };
@@ -408,11 +413,8 @@
         return answer ? JSON.parse(answer) : null;
     }
 
-    // A tile names one channel at most, and a collaboration's says "A and 4
-    // more". The data it was made from has everyone's ID, and a name for each
-    // kind of badge that is the same in every language. Cells of a grid and
-    // suggestions keep it in rawProps.data(), search results and the mobile
-    // site in `data` (verified live 2026-12-23).
+    // A tile names one channel at most ("A and 4 more"); its data has every ID and language-independent badge names.
+    // Grids and suggestions: rawProps.data(); search and mobile: `data`.
     function tileFacts(element) {
         try {
             for (const holder of [element, element.querySelector('yt-lockup-view-model')]) {
@@ -427,9 +429,7 @@
         } catch (error) { return NO_FACTS; }    // YouTube changed it: what the page shows has to do
     }
 
-    // YouTube shows a stream's watch page at two more addresses and leaves them
-    // as they are (verified live 2026-12-24): /live/<id>, which its Share button
-    // gives, and the channel's own /@name/live.
+    // A stream's watch page also lives at /live/<id> (the Share link) and /@name/live.
     const SHARED_STREAM = /^\/live\/([\w-]{11})\/?$/;
     const CHANNEL_STREAM = /^\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)\/live\/?$/;
 
@@ -447,10 +447,8 @@
         return place.pathname === '/watch' || !!watchPageVideo(place);
     }
 
-    // Whose video the player is on, or null while it is not on this one yet.
-    // It knows half a second before the page shows the owner, and in cases
-    // where the page has no link to go by: collaborations, and every video
-    // after the first on the mobile site (verified live 2026-12-23).
+    // Owner of the player's video, or null while not on this one yet. It knows before the page, and where the page
+    // has no link (collaborations, mobile after the first video).
     function playerOwner(videoId) {
         try {
             const player = document.getElementById('movie_player');
@@ -639,11 +637,8 @@
         return output;
     }
 
-    /* ---- undo entries ----
-     * An entry keeps only what its action changed: the channel that was
-     * removed, the settings that got another value. So the undo of a big
-     * clean-up still fits, and taking back an older action leaves alone
-     * whatever was done since. */
+    // Undo entries keep only what changed (a removed channel, changed settings), so a big clean-up fits and undoing
+    // an old action leaves later ones alone.
     const isRecord = value => !!value && typeof value === 'object' && !Array.isArray(value);
     const isSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const owns = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
@@ -658,8 +653,8 @@
     }
     const byIdentity = list => new Map(list.map(entry => [identity(entry), entry]));
 
-    // `entries` under the keys they have in `current`: the page fills in the ID,
-    // the handle or the name of a blocked channel when it meets it.
+    // `entries` under their keys in `current`: the page fills in a blocked channel's ID, handle or name as it meets
+    // it.
     function keyedAsIn(current, entries) {
         const having = new Map();       // a field and its value -> the entries of `current` with it
         const keyOf = (entry, field) => field + ':' + String(entry[field]).toLowerCase();
@@ -671,8 +666,7 @@
                 having.get(key).push(entry);
             }
         }
-        // The strongest field that both have decides. Several channels can have
-        // one name: then it is the one that was added at the same moment, or none.
+        // The strongest shared field decides; for a shared name, the entry added at the same moment, or none.
         const sameIn = entry => {
             const fields = isRecord(entry) ? IDENTITY_FIELDS.filter(field => entry[field]) : [];
             for (const field of fields) {
@@ -772,8 +766,7 @@
                 after: raw.after
             });
         }
-        // The newest entries keep their snapshots for as long as there is
-        // room, and none is kept that can't be used any more.
+        // The newest entries keep their snapshots while there is room; none is kept that can't be used.
         let room = MAX_HISTORY_CHARS;
         return output.sort((a, b) => b.at - a.at).slice(0, MAX_RECENT_ACTIONS).map(action => {
             const [before, after] = snapshots(action, Math.min(room, MAX_ACTION_CHARS));
@@ -820,8 +813,7 @@
         return output;
     }
 
-    // Union of several copies (the legacy `data` field and the separate key).
-    // Later sources win per video, and the newest entries are kept.
+    // Union of copies (the legacy `data` field and the key): later sources win per video, newest entries kept.
     function mergeHiddenVideoMetadata(...sources) {
         const merged = {};
         for (const source of sources) Object.assign(merged, normalizeHiddenVideoMetadata(source));
@@ -938,6 +930,11 @@
         MAX_PRESETS,
         HIDDEN_VIDEO_META_KEY,
         RECENT_ACTIONS_KEY,
+        STORAGE_KEY,
+        SB_USER_ID_KEY,
+        SYNC_STATUS_KEY,
+        MAX_KEYWORD,
+        TWITCH_RESERVED_PATHS,
         handleFrom,
         tileFacts,
         playerOwner,

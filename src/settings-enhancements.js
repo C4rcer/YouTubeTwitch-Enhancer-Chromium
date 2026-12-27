@@ -1,11 +1,5 @@
-/* ==================================================================
- * Progressive settings UI for shared controls, playback profiles,
- * privacy, safer data management and local diagnostics.
- *
- * The options pages keep their established handlers. This module adds a
- * self-contained layer and only persists through YTB.load()/YTB.save().
- * Pure helpers are exported for dependency-free Node tests.
- * ================================================================== */
+// Settings layer for shared controls, profiles, privacy, data management and diagnostics. Persists only through
+// YTB.load()/YTB.save(); pure helpers exported for tests.
 (function (root, factory) {
     'use strict';
     const api = factory(root && root.YTBFeatures);
@@ -95,8 +89,8 @@
         return output;
     }
 
-    // Takes back what an action changed and nothing else. An entry from before
-    // 4.9.0 without its result can only be put back whole.
+    // Takes back what an action changed and nothing else; a pre-4.9.0 entry without its result can only be put back
+    // whole.
     function applyUndoSnapshot(current, before, after) {
         const output = clone(current && typeof current === 'object' ? current : {});
         if (!before || typeof before !== 'object' || Array.isArray(before)) return output;
@@ -262,9 +256,8 @@
             element.classList.toggle('err', !!isError);
         };
 
-        // What each part of the page was last drawn from. A part is drawn
-        // again only when that changed: a save made anywhere else must not
-        // throw away half-typed values or the keyboard focus.
+        // What each part was last drawn from: redrawn only on change, so a save elsewhere keeps half-typed values and
+        // focus.
         const drawn = new Map();
         const isStale = (part, ...source) => {
             const now = JSON.stringify(source);
@@ -274,8 +267,7 @@
         };
         const redraw = (part, draw) => { drawn.delete(part); draw(); };
 
-        // For handlers that save. When the browser refuses the write, the page
-        // goes back to what is stored, and no success message follows.
+        // For saving handlers: a refused write puts the page back to what is stored, with no success message.
         const saving = handler => async event => {
             try { await handler(event); }
             catch (error) {
@@ -574,8 +566,7 @@
             await updateData('Updated ' + site + ' input actions', ['inputBindings', 'settings'], current => {
                 const next = F.normalizeInputBindings(bindingDraft)[site];
                 const speed = speedBindings(next);
-                // A new speed shortcut is meant to work, so it switches the
-                // speed keys on. Saving any other one leaves the switch alone.
+                // A new speed shortcut switches the speed keys on; saving any other leaves the switch alone.
                 const hasSpeedBinding = speed.some(Boolean) &&
                     JSON.stringify(speed) !== JSON.stringify(speedBindings(F.normalizeInputBindings(current.inputBindings)[site]));
                 current.inputBindings[site] = next;
@@ -804,8 +795,8 @@
                 const remove = node('button', { type: 'button', class: 'danger', text: 'Delete', 'aria-label': 'Delete preset ' + preset.name });
                 apply.addEventListener('click', saving(async () => {
                     await updateData('Applied settings preset ' + preset.name, ['settings'], current => {
-                        // Sync and the look of these pages are not what a
-                        // preset is for: applying one must not start a sync.
+                        // Sync and the look of these pages are not a preset's business: applying one must not start a
+                        // sync.
                         const { syncBlockLists, settingsTheme, settingsMode, ...rest } = preset.settings;
                         Object.assign(current.settings, rest);
                     });
@@ -1081,8 +1072,7 @@
             if (!data.settings.syncBlockLists) { syncState.textContent = ''; return; }
             if (await YTB.isAndroid()) { syncState.textContent = YTB.NO_SYNC_ON_ANDROID; return; }
             try {
-                const stored = await browserApi.storage.local.get('ytbSyncStatus');
-                const state = stored.ytbSyncStatus;
+                const state = (await browserApi.storage.local.get(YTB.SYNC_STATUS_KEY))[YTB.SYNC_STATUS_KEY];
                 syncState.textContent = !state ? ''
                     : state.ok ? 'Last synced ' + new Date(state.at).toLocaleString() + '.'
                         : 'Sync error: ' + state.error;
@@ -1112,8 +1102,7 @@
             renderAll();
         });
 
-        // The browser went to the address's #target before the sections above
-        // it existed, and can't open a collapsed one.
+        // The browser jumped to #target before the sections existed, and can't open a collapsed one.
         function showTarget() {
             const id = win.location.hash.slice(1), target = id && doc.getElementById(id);
             if (!target) return;

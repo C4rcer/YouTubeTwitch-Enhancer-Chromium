@@ -1,67 +1,20 @@
-/* ==================================================================
- * Chromium-only MAIN-world helper for YouTube player-API features.
- *
- * Chromium content scripts are fully isolated from the page, so
- * content.js cannot reach YouTube's player API there (on Firefox it
- * can, via wrappedJSObject — this file is not in the Firefox
- * manifest). content.js posts a message per operation and this script
- * performs it against the page-world player:
- *   ytb-max-quality  { vid }   keep the highest available quality.
- *                              content.js asks on every pass; the
- *                              per-video state lives here (see the
- *                              handler below).
- *   ytb-set-rate     { rate, was }
- *                              set the playback rate through the
- *                              player API so its UI stays in sync
- *                              (content.js sets the element rate too). With
- *                              "was" only if the player still has that rate.
- *   ytb-get-video-data
- *              { token, vid }  read the active player's video ID and title;
- *                              answered with "ytb-video-data".
- *   ytb-lact                   refresh YouTube's idle timer global so
- *                              the "Continue watching?" prompt stays
- *                              away ("never pause me").
- *   ytb-profile-quality
- *              { quality }     apply a playback-profile quality preference
- *                              ("max" or a height like "1080"), falling back
- *                              to the nearest available level — the same
- *                              selection player-controls.js performs directly
- *                              on Firefox.
- *   ytb-original-audio
- *              { vid }         play the original sound instead of a dub. As
- *                              with ytb-max-quality, content.js asks on every
- *                              pass and the per-video state lives here.
- *
- * Some requests are DOM events on document instead of messages, because
- * their callers need the answer synchronously:
- *   ytb-live-query             answered with a ytb-live-data event whose
- *                              detail is a JSON string { videoId, isLive }
- *                              from the player's getVideoData(), dispatched
- *                              inside the query's dispatchEvent() call. No
- *                              answer when the player API is unavailable.
- *   ytb-volume-query           answered the same way with a ytb-volume-data
- *                              event, detail a JSON string { volume }: the
- *                              player's own 0-100 volume (its slider), which
- *                              loudness normalization keeps apart from the
- *                              element's.
- *   ytb-volume-set (detail "0".."100")
- *                              setVolume, unMute above 0, then answered like
- *                              a query.
- *   ytb-tile-query (on a video tile, bubbling)
- *                              answered with a ytb-tile-data event, detail a
- *                              JSON string: the parts of YouTube's own data
- *                              behind that tile which say whose video it is
- *                              and for whom. feature-core.js reads them.
- *   ytb-owner-query            answered with a ytb-owner-data event: whose
- *                              video the player is on.
- *
- * Runs in the page world: no extension APIs, no storage access.
- * ================================================================== */
+// MAIN-world helper for YouTube's player API (isolated content scripts can't reach it). Messages from content.js:
+//   ytb-max-quality {vid}          keep the highest quality; per-video state lives here
+//   ytb-set-rate {rate, was}       via the player API (content.js sets the element too); with `was`, only if unchanged
+//   ytb-get-video-data {token,vid} -> ytb-video-data: the active player's video ID and title
+//   ytb-lact                       refresh the idle timer global ("Continue watching?" stays away)
+//   ytb-profile-quality {quality}  "max" or a height, else the nearest level (as player-controls.js on Firefox)
+//   ytb-original-audio {vid}       original audio instead of a dub; per-video state lives here
+// DOM events on document, answered synchronously inside the request's dispatchEvent():
+//   ytb-live-query                 -> ytb-live-data {videoId, isLive}, nothing without the player API
+//   ytb-volume-query               -> ytb-volume-data {volume}: the player's 0-100 (normalization keeps it apart)
+//   ytb-volume-set "0".."100"      setVolume, unMute above 0, then answered like the query
+//   ytb-tile-query (bubbling)      -> ytb-tile-data: whose video a tile is, read by feature-core.js
+//   ytb-owner-query                -> ytb-owner-data: whose video the player is on
 (function () {
     'use strict';
 
-    // YouTube stopped marking #movie_player with "ytp-live" in 2026, so the
-    // speed suite and playback profiles ask the player whether it is live.
+    // #movie_player no longer carries "ytp-live": the speed suite and profiles ask the player.
     document.addEventListener('ytb-live-query', () => {
         const player = document.getElementById('movie_player');
         let reply = '';
@@ -75,9 +28,7 @@
         if (reply) document.dispatchEvent(new CustomEvent('ytb-live-data', { detail: reply }));
     });
 
-    // A loud master plays below 1.0 with the slider at 100% (verified live
-    // 2026-11 on NU75uz0b8EU: element 0.497), so the volume boost and the
-    // volume shortcuts work from the player's number, not the element's.
+    // A loud master plays below 1.0 at slider 100%, so boost and volume shortcuts use the player's number.
     function answerVolume(player) {
         let reply = '';
         try {
@@ -119,9 +70,8 @@
         if (reply) document.dispatchEvent(new CustomEvent('ytb-' + what + '-data', { detail: reply }));
     }
 
-    // Where the data is: see tileFacts() in feature-core.js, which looks in the
-    // same places on Firefox. Only what it reads crosses over: the whole of it
-    // is some 30 KB a tile.
+    // Same places as tileFacts() in feature-core.js; only what it reads crosses over (the whole is about 30 KB a
+    // tile).
     document.addEventListener('ytb-tile-query', (e) => answer('tile', () => {
         for (const holder of [e.target, e.target.querySelector('yt-lockup-view-model')]) {
             const props = holder && holder.rawProps;
@@ -149,12 +99,8 @@
         };
     }));
 
-    // YouTube starts many videos with a dub in the page's language and
-    // remembers no other choice. The ID of a track's language ends in ".4" for
-    // the original and in ".3" for a dub. During an ad the track reads "und"
-    // until YouTube has loaded the video's own, and forgets a choice made before
-    // that (verified live 2026-12-23). A track picked by hand once the video
-    // plays stays. Same rules as content.js's direct (Firefox) path.
+    // Original audio: language IDs end in ".4" (original) or ".3" (dub). During an ad the track reads "und" and an
+    // earlier choice is forgotten; a hand pick after the video plays stays. As content.js on Firefox.
     let audioDoneFor = '';
     const trackLanguage = track => String(track.getLanguageInfo().getId());
     const isOriginalTrack = track => trackLanguage(track).endsWith('.4');
@@ -191,6 +137,8 @@
 
         if (e.data.type === 'ytb-set-rate') {
             const rate = Number(e.data.rate);
+            // Intentional: YouTube's player refuses rates outside 0.25-2, so content.js sets those on the element
+            // only.
             if (!(rate >= 0.25 && rate <= 2)) return;
             const player = document.getElementById('movie_player');
             const was = Number(e.data.was) || 0;
@@ -267,14 +215,9 @@
         }
 
         if (e.data.type === 'ytb-max-quality') {
-            // One early attempt is not enough (verified live 2026-11 on
-            // Firefox): after an SPA navigation the player reports the new
-            // video with its streams, then about 100 ms later resets its
-            // preference to "auto" while it loads that video's formats. So
-            // each request re-applies the best level until the video plays at
-            // it (or QUALITY_SETTLE_MS have passed). After that a quality
-            // picked by hand is kept; only a fall back to "auto" is corrected.
-            // Same rules as content.js's direct (Firefox) path.
+            // About 100 ms after navigation the player resets to "auto" while loading formats: re-apply the best
+            // level until it plays at it (or QUALITY_SETTLE_MS pass), then keep a hand pick. As content.js on
+            // Firefox.
             const vid = e.data.vid;
             if (typeof vid !== 'string' || !vid) return;
             if (qualityTarget.vid !== vid) qualityTarget = { vid, firstSeenAt: 0, settled: false };

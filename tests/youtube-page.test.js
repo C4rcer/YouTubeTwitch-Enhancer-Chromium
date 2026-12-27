@@ -267,6 +267,27 @@ test('a block made with a handle learns the name, and then works where only the 
     assert.ok(hidden(sidebar));
 });
 
+test('names learned for several blocked channels in one pass are saved in one write', async () => {
+    // The tile teaches one name in the first pass; the channel header, there a pass later, the other.
+    const page = await openYouTube({
+        url: 'https://www.youtube.com/@first/videos',
+        body: [lockup('secondvide2', { rows: [[['Second One', '/@second']]] })],
+        data: { blockedChannels: [{ handle: 'first' }, { handle: 'second' }] }
+    });
+    page.runAll();
+    page.storage.writes.length = 0;
+    page.document.body.appendChild(channelPage('first', 'First One', []));
+    page.runAll();
+    await page.clock.advance(1000);
+    assert.deepEqual(page.stored().blockedChannels.map(c => c.name), ['First One', 'Second One']);
+    assert.equal(page.storage.writes.length, 1);
+});
+
+test('a keyword longer than the limit is left out on the page, as the settings page does', async () => {
+    const page = await openYouTube({ data: { blockedKeywords: ['x'.repeat(2001), 'spoiler'] } });
+    assert.deepEqual([...page.state.blockedKeywords], ["spoiler"]);
+});
+
 test('a channel blocked by its name keeps that block when another one of the same name comes by', async () => {
     const by = (id, handle) => lockup(id, { rows: [[['Alex', '/@' + handle]]] });
     const page = await openYouTube({
