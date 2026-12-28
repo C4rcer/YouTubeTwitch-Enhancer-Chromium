@@ -1850,7 +1850,7 @@
 
     // 4a. Watched-video database, independent of YouTube's progress bar: a timeupdate hook records the playing video
     // past the threshold, and channel pages get a "Watched N / total" badge (total from the header).
-    let watchedMarkedVid = null;      // last video already recorded this session
+    let watchedMarkedVid = null;      // the video already recorded in this play-through
 
     function ensureWatchedHook(v) {
         if (!v || !WatchedDB || PRIVATE || v.dataset.ytbWatchHook === INSTANCE_ID) return;
@@ -1859,11 +1859,13 @@
             if (retired || !settings.enabled || !settings.hideWatched) return;
             if (!onWatchPage()) return;
             const vid = watchVideoId();
-            if (!vid || vid === watchedMarkedVid || adShowing()) return;
+            if (!vid || adShowing()) return;
             const dur = v.duration, cur = v.currentTime;
             if (!isFinite(dur) || dur <= 0) return;
+            // Back before the threshold: a replay counts again. Not sooner, or it would undo an "Undo".
+            if ((cur / dur) * 100 < settings.watchedThreshold) { watchedMarkedVid = null; return; }
             // A live stream has a finite duration and plays near its end: only a confirmed non-live video counts.
-            if ((cur / dur) * 100 >= settings.watchedThreshold && livePlayerState() === false) {
+            if (vid !== watchedMarkedVid && livePlayerState() === false) {
                 watchedMarkedVid = vid;
                 WatchedDB.markWatched(vid);
                 const owner = getWatchPageOwnerInfo();
@@ -5219,7 +5221,7 @@
         lastContextTarget = e.target;
         // Ctrl+right-click hides the video (tiles and end-screen cards). Not plain right-click (the menu still
         // works), not Shift (Firefox bypasses page handlers then).
-        if (!e.ctrlKey || !e.target.closest) return;
+        if (!settings.enabled || !e.ctrlKey || !e.target.closest) return;
         const still = e.target.closest('a.ytp-videowall-still, a.ytp-modern-videowall-still');
         const tile = still ? null : findTileFromTarget(e.target);
         if (!still && !tile) return;

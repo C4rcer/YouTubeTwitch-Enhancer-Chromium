@@ -484,3 +484,26 @@ test('a retired copy saves nothing any more', async () => {
     await page.clock.advance(3000);
     assert.equal(page.storage.writes.length, before, 'the new copy has its own settings by now');
 });
+
+test('Ctrl+right-click is the browser\'s own with the add-on off', async () => {
+    const tile = lockup('ordinary001');
+    const page = await openYouTube({ body: [tile], data: { settings: { enabled: false } } });
+    const event = page.fire(tile.querySelector('a'), 'contextmenu', { ctrlKey: true });
+    await page.clock.advance(1000);
+    assert.equal(event.defaultPrevented, false, 'the menu opens');
+    assert.deepEqual(page.stored().hiddenVideoIds || [], []);
+    assert.equal(page.toast(), '');
+});
+
+test('a video taken off the watched list counts again when it is replayed, not at once', async () => {
+    const page = await watch({ settings: { hideWatched: true, watchedThreshold: 80 } });
+    page.at(550);
+    assert.equal(page.watched.has(A), true);
+    page.watched.delete(A);         // "Undo"
+    page.at(551);
+    assert.equal(page.watched.has(A), false, 'playing on does not undo the undo');
+    page.at(5);
+    assert.equal(page.watched.has(A), false);
+    page.at(550);
+    assert.equal(page.watched.has(A), true, 'the replay counts');
+});
