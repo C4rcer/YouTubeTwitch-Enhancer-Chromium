@@ -6,6 +6,30 @@ shipped from this repo as "4.8.0" and "4.8.1"; they correspond to
 Firefox 4.7.1 and 4.7.2 and have been renumbered to match (nothing was
 ever published to the Chrome Web Store under the old numbers).
 
+## 4.9.2 - 2026-12-28
+
+### Changed
+
+- Switching browser sync off now also removes the shared copy of the lists from your browser account. Until now it stayed there, and what you removed while sync was off came back when you switched it on again. The lists on the computer stay. A computer that still syncs puts its own lists back.
+- The settings, the welcome page and the documents name everything that syncs: collections, and Twitch favourites and groups, besides the block lists.
+
+### Fixed
+
+- Twitch's "Next clip" and "Previous clip" buttons and its clips leaderboard counted as making a clip.
+- Ctrl+right-click hid a video while the add-on was switched off.
+- A video that was taken off the watched list was not counted again when it was replayed in the same tab.
+- The chapter shortcuts said "Next chapter" where there was none. They now say "No next chapter" or "No previous chapter".
+- The text for bug reports ("Copy redacted diagnostics") held the name of your playback profile. It now says "default" or "custom".
+- Twitch settings: names that are pages of Twitch and not channels, such as "inventory", are refused.
+- Moving a Twitch sidebar group to the top or the bottom sent the keyboard to the "New group name" box.
+
+### Validation
+
+- The Firefox 4.9.2 also repairs tabs that are open during an update. Chrome does not put a new version into open tabs, so there is nothing to repair here: they need a reload, as before.
+- Live on 2026-12-28 in a throwaway headless Chrome profile, muted and signed out: sync switched on, off and on again, the chapter shortcuts on a video with chapters and on one without, and the player panel and chat overlay on a live Twitch channel.
+- Not tried: sync between computers that are signed in to an account.
+- Full suite passes 599/599. No new permissions.
+
 ## 4.9.0 - 2026-12-24
 
 ### Added

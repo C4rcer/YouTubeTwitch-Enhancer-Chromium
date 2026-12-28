@@ -1,6 +1,6 @@
 # Privacy Policy: YouTube/Twitch Enhancer
 
-**Last updated: 24 December 2026**
+**Last updated: 28 December 2026**
 
 YouTube/Twitch Enhancer contains no analytics, advertising, or tracking and has
 no developer-operated backend. The extension does not send page data, viewing

@@ -1,6 +1,6 @@
-# Chrome Web Store release sheet: 4.9.0
+# Chrome Web Store release sheet: 4.9.2
 
-This file contains the copy and dashboard answers for the Chromium 4.9.0
+This file contains the copy and dashboard answers for the Chromium 4.9.2
 upload (Chromium versions are now aligned with the Firefox extension; see
 CHANGELOG.md). Upload the ZIP produced by `build.ps1`; do not upload this file
 or the `store-assets` directory as part of the extension package.
@@ -11,7 +11,7 @@ affiliation generically instead. Keep it that way on re-submission.
 
 ## Package
 
-- File: `youtube-twitch-enhancer-chromium-4.9.0.zip`
+- File: `youtube-twitch-enhancer-chromium-4.9.2.zip`
 - Manifest: V3
 - Minimum Chrome version: 111
 - Category: Productivity
@@ -71,23 +71,18 @@ This is an independent extension. It is not affiliated with, endorsed by, or
 sponsored by any of the websites or third-party projects it works with. All
 product names are the property of their respective owners.
 
-## What's new in 4.9.0
+## What's new in 4.9.2
 
-- New, all off until you switch them on: hide collaborations with blocked
-  channels, hide live streams, upcoming videos, and videos shorter or longer
-  than a number of minutes, and keep the original audio instead of a dub.
-- Fixed: a saved volume boost only came on at the first click in the page.
-- Fixed: with a saved boost, clips lost their sound at the first click.
-- Fixed: videos a blocked channel made together with others still showed.
-- Fixed: folding the streaming site's sidebar hid every channel in it, and with
-  the chat overlay on, changing the channel left the page without a chat.
-- Fixed: the speed of one channel stayed on for the next channel's video, and a
-  speed set by hand was undone by ads.
-- Fixed: browser sync threw away the lists of the computer that synced second.
-  Lists changed in two places are now joined. Please update on all computers.
-- Settings pages: messages are visible in every view, and buttons and badges
-  are easier to read.
-- Much less work on open channel pages and with long lists.
+- Switching browser sync off now also removes the shared copy of your lists
+  from your browser account. The lists on the computer stay.
+- The settings name everything that syncs, collections and sidebar favourites
+  included.
+- Fixed: buttons for browsing clips counted as making a clip.
+- Fixed: Ctrl+right-click hid a video while the extension was switched off.
+- Fixed: a video taken off the watched list was not counted again when it was
+  replayed.
+- Fixed: the chapter shortcuts said "Next chapter" where there was none.
+- The text for bug reports no longer holds the name of your playback profile.
 
 ## Single purpose
 
@@ -98,7 +93,7 @@ product names are the property of their respective owners.
 **storage**
 
 Stores user settings, block/filter lists, local watched history, feature state,
-and the optional block-list mirror in browser sync.
+and the optional mirror of the lists in browser sync.
 
 **unlimitedStorage**
 
@@ -201,7 +196,7 @@ Other required/available graphics:
 1. Push the updated public `PRIVACY.md` before submitting so its URL resolves.
 2. Enable 2-Step Verification on the owning Google account.
 3. Open the existing item and choose **Upload new package**.
-4. Upload only `youtube-twitch-enhancer-chromium-4.9.0.zip`, built with
+4. Upload only `youtube-twitch-enhancer-chromium-4.9.2.zip`, built with
    `powershell -File build.ps1` from this release.
 5. Paste the updated description, What's new text, single purpose, permission
    justifications, remote-code answer, and data-use disclosures above.
