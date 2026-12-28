@@ -8,12 +8,10 @@
 
     const $ = (id) => document.getElementById(id);
     const els = {
-        // header / panels
         tabYoutube: $('tab-youtube'),
         tabTwitch: $('tab-twitch'),
         panelYoutube: $('panel-youtube'),
         panelTwitch: $('panel-twitch'),
-        // YouTube
         channels: $('count-channels'),
         videos: $('count-videos'),
         addInput: $('add-input'),
@@ -32,7 +30,6 @@
         copyBtn: $('copy-btn'),
         optionsBtn: $('options-btn'),
         status: $('status'),
-        // Twitch
         twEnabled: $('tw-enabled'),
         twChannels: $('tw-count-channels'),
         twCategories: $('tw-count-categories'),
@@ -54,7 +51,6 @@
         twStatus: $('tw-status')
     };
 
-    /* ---- panel switching ---- */
     function showPanel(site) {
         const twitch = site === 'twitch';
         els.panelTwitch.classList.toggle('hidden', !twitch);
@@ -96,7 +92,6 @@
     function render() {
         document.documentElement.dataset.theme = ['light', 'dark'].includes(data.settings.settingsTheme)
             ? data.settings.settingsTheme : 'system';
-        // YouTube
         els.channels.textContent = data.blockedChannels.length;
         els.videos.textContent = data.hiddenVideoIds.length;
         els.enabled.checked = !!data.settings.enabled;
@@ -108,7 +103,6 @@
         els.wheelvol.checked = !!data.settings.wheelVolume;
         els.cinema.checked = !!data.settings.ytCinemaButton;
         setThresholdValue(els.threshold, data.settings.watchedThreshold);
-        // Twitch
         els.twEnabled.checked = !!data.settings.twEnabled;
         els.twChannels.textContent = data.twitchBlockedChannels.length;
         els.twCategories.textContent = data.twitchBlockedCategories.length;
@@ -140,7 +134,6 @@
     const status = (msg, isErr) => YTB.say(els.status, msg, isErr, 5000);
     const twStatus = (msg, isErr) => YTB.say(els.twStatus, msg, isErr, 5000);
 
-    // Saves, redraws, then `say`s the message; a refused write puts the popup back to what is stored and says so.
     async function commit(message, say) {
         try {
             data = await YTB.save(data);
@@ -155,7 +148,6 @@
         return true;
     }
 
-    /* ---- YouTube actions ---- */
     async function addChannel() {
         const info = YTB.parseChannelInput(els.addInput.value);
         if (!info) { status(YTB.channelInputError(els.addInput.value), true); return; }
@@ -163,7 +155,6 @@
         if (await commit('Blocked ' + YTB.channelLabel(info), status)) els.addInput.value = '';
     }
 
-    /* ---- Twitch actions ---- */
     async function addTwitchChannel() {
         const info = YTB.parseTwitchChannelInput(els.twAddInput.value);
         if (!info) { twStatus('Enter a channel name or twitch.tv URL.', true); return; }
@@ -222,7 +213,6 @@
         els.tabTwitch.addEventListener('click', () => showPanel('twitch'));
         els.tabYoutube.addEventListener('keydown', handleTabKeydown);
         els.tabTwitch.addEventListener('keydown', handleTabKeydown);
-        // YouTube
         els.addBtn.addEventListener('click', addChannel);
         els.addInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') addChannel(); });
         els.exportBtn.addEventListener('click', doExport);
@@ -236,7 +226,6 @@
             api.runtime.openOptionsPage();
             window.close();
         });
-        // Twitch
         els.twAddChannelBtn.addEventListener('click', addTwitchChannel);
         els.twAddCategoryBtn.addEventListener('click', addTwitchCategory);
         els.twAddInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') addTwitchChannel(); });
@@ -244,7 +233,6 @@
             api.tabs.create({ url: api.runtime.getURL('src/twitch-options.html') }).catch(() => {});
             window.close();
         });
-        // Settings (both panels)
         [els.enabled, els.shorts, els.watched, els.members, els.paid, els.reveal, els.wheelvol, els.cinema,
          els.twEnabled, els.twAutoclaim, els.twDrops, els.twMoments, els.twAnon,
          els.twEmotes, els.twCinema, els.twCarousel, els.twHideChat,

@@ -1,4 +1,3 @@
-// Configurable player input and playback profiles for both sites: media element and page player APIs, local storage.
 /* global browser, chrome, YTBFeatures */
 (function () {
     'use strict';
@@ -29,7 +28,7 @@
     // nothing; neither undoes a hand choice.
     let appliedTo = '';                     // profile id | video id
     let mediaLoaded = false, adSince = false, mediaAt = 0;
-    let videoRate = { key: '', rate: 0 };   // the speed last chosen on a video
+    let videoRate = { key: '', rate: 0 };
     let rateTimer = null;
 
     document.dispatchEvent(new CustomEvent(TAKEOVER_EVENT, { detail: INSTANCE_ID }));
@@ -56,7 +55,6 @@
             (video && video.parentElement) || video;
     }
 
-    // The channel of what plays, under every key a rule can have for it.
     function channelKeys() {
         if (SITE === 'twitch') {
             const part = location.pathname.split('/').filter(Boolean)[0] || '';
@@ -544,7 +542,6 @@
         if (!selection || !selection.profile) return;
         const live = liveStreamState();
         if (live === null && liveWaits < LIVE_WAIT_LIMIT) {
-            // The player is still on the previous video: try again shortly.
             liveWaits++;
             scheduleProfile(force);
             return;

@@ -1,4 +1,3 @@
-/* YouTube transcript/chapter workspace and local subscription collections. */
 :root {
     --ytb-yw-bg: var(--yt-spec-base-background, #fff);
     --ytb-yw-bg-raised: var(--yt-spec-raised-background, #f2f2f2);

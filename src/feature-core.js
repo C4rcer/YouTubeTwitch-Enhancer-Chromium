@@ -1,5 +1,3 @@
-// Pure shared helpers (controls, profiles, feature data), loaded first in every context and exported under Node for
-// tests.
 (function (root, factory) {
     'use strict';
     const api = factory();
@@ -18,7 +16,6 @@
     const MAX_SIDEBAR_GROUPS = 30;
     const MAX_SIDEBAR_CHANNELS = 250;
     const MAX_RECENT_ACTIONS = 50;
-    // What the undo history may take up, in characters: one entry, and all.
     const MAX_ACTION_CHARS = 300000;
     const MAX_HISTORY_CHARS = 600000;
     const MAX_HIDDEN_VIDEO_METADATA = 2000;
@@ -348,7 +345,6 @@
         return handle.normalize('NFC');
     }
 
-    /* ---- what YouTube's own data says ---- */
 
     const NO_FACTS = Object.freeze({ channels: Object.freeze([]), membersOnly: false });
 
@@ -363,7 +359,6 @@
         };
     }
 
-    // One channel, or for a collaboration everyone in it, the uploader first.
     function channelsBehind(command, name) {
         const panel = (command?.showDialogCommand || command?.showSheetCommand)
             ?.panelLoadingStrategy?.inlineContent;
@@ -644,7 +639,6 @@
     const owns = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
     const allKeys = (a, b) => new Set([...Object.keys(a), ...Object.keys(b)]);
 
-    // The field that tells a list entry from the others, whatever else changed.
     const IDENTITY_FIELDS = ['id', 'key', 'login', 'slug', 'channelId', 'handle', 'name'];
     const identityField = entry => isRecord(entry) ? IDENTITY_FIELDS.find(field => entry[field]) : '';
     function identity(entry) {
@@ -656,7 +650,7 @@
     // `entries` under their keys in `current`: the page fills in a blocked channel's ID, handle or name as it meets
     // it.
     function keyedAsIn(current, entries) {
-        const having = new Map();       // a field and its value -> the entries of `current` with it
+        const having = new Map();
         const keyOf = (entry, field) => field + ':' + String(entry[field]).toLowerCase();
         for (const entry of current.filter(isRecord)) {
             for (const field of IDENTITY_FIELDS) {
@@ -681,7 +675,6 @@
         return new Map(entries.map(entry => [identity(sameIn(entry)), entry]));
     }
 
-    // [before, after] without what is equal in both.
     function differences(before, after) {
         if (isRecord(before) && isRecord(after)) {
             const out = [{}, {}];
@@ -711,7 +704,6 @@
         return out[0].length || out[1].length ? out : [before, after];     // only the order changed
     }
 
-    // `current` with the step from `before` to `after` taken back.
     function takenBack(current, before, after) {
         if (isSame(current, after)) return before;
         if (isRecord(current) && isRecord(before) && isRecord(after)) {

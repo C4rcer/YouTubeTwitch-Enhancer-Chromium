@@ -1,5 +1,3 @@
-// Transcript workspace and local collections. Dependency-free, pure helpers exported for tests; reads the rendered
-// page only.
 (function (root, factory) {
     'use strict';
 

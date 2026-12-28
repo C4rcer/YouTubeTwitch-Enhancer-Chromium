@@ -1,5 +1,3 @@
-// YouTube content script: filters tiles (Shorts, watched, blocked videos, channels, keywords, clutter) and adds
-// the player tools. State is the shared storage.local "data" record; changes arrive through storage.onChanged.
 (function () {
     'use strict';
 
@@ -21,7 +19,7 @@
     let retired = false;
 
     const DEFAULT_SETTINGS = {
-        enabled: true,               // master switch for the whole extension
+        enabled: true,
         blockShorts: true,
         hideWatched: true,
         watchedThreshold: 90,
@@ -33,38 +31,37 @@
         watchedChannel: true,
         watchedPlaylists: false,
         blackoutBlockedChannels: true,
-        revealHidden: false,         // audit mode: show hidden tiles dimmed instead of removed
+        revealHidden: false,
         maxQuality: true,
         hideSidebarSpinner: true,
         reduceFlashing: true,
         hideEndScreen: true,
-        hidePromos: true,            // ads / promos / nudges (previously always on)
+        hidePromos: true,
         hideMixes: false,
         hidePlaylists: false,
         hideNewsShelves: false,
         hideMembersOnly: false,      // off by default: people may be members on some channels
-        hidePaidVideos: false,       // off by default: hide Pay-to-watch / Buy-or-rent tiles
-        hideCollabs: false,          // others' videos in which a blocked channel takes part
-        hideLive: false,             // streams that are live now, in feeds and search
-        hideUpcoming: false,         // premieres and streams that have not started
+        hidePaidVideos: false,
+        hideCollabs: false,
+        hideLive: false,
+        hideUpcoming: false,
         minVideoMinutes: 0,          // hide shorter videos in feeds and search (0 = off)
         maxVideoMinutes: 0,          // hide longer ones (0 = off)
         syncBlockLists: false,       // handled by the background script
         volumeBoost: 1,        // 1 = 100% (native, no Web Audio graph)
-        wheelVolume: true,     // scroll over the player to change volume/boost
-        ytCinemaButton: true,  // cinema-mode (darken page) button in the player
-        ytCompressorButton: true,   // 🎚 audio-compressor button in the player controls
+        wheelVolume: true,
+        ytCinemaButton: true,
+        ytCompressorButton: true,
         ytCompressorOn: false,      // compressor engaged (remembered across loads)
-        ytLoopButton: true,         // 🔁 A-B loop button in the player controls
-        ytShotButton: true,         // 📷 screenshot button in the player controls
+        ytLoopButton: true,
+        ytShotButton: true,
         ytSpeedDefault: 1,          // playback speed applied to each new (non-live) video
-        ytSpeedPerChannel: false,   // remember the last hotkey speed per channel
-        ytSpeedHotkeys: true,       // [ and ] step speed, \ resets
-        ytNoPauseDialog: true,      // auto-dismiss "Video paused. Continue watching?"
-        ytDisableAutoplay: false,   // keep YouTube's up-next autoplay toggle off
-        ytAutoExpandDesc: false,    // auto-expand the watch-page description
-        ytOriginalAudio: false,     // the original sound instead of YouTube's dub
-        // ---- Community data (opt-in; all off by default) ----
+        ytSpeedPerChannel: false,
+        ytSpeedHotkeys: true,
+        ytNoPauseDialog: true,
+        ytDisableAutoplay: false,
+        ytAutoExpandDesc: false,
+        ytOriginalAudio: false,
         sbEnabled: false,
         sbSkipSponsor: true,
         sbSkipSelfpromo: true,
@@ -74,13 +71,12 @@
         sbSkipPreview: false,
         sbSkipOfftopic: false,
         sbSkipFiller: false,
-        sbThumbnailBadges: true,     // green shield on tiles that already have segments
+        sbThumbnailBadges: true,
         deArrowTitles: false,
         deArrowThumbs: false,
         rydEnabled: false
     };
 
-    /* ---- live state ------------------------------------------------ */
     let state = {
         hiddenVideoIds: [],
         blockedChannels: [],
@@ -99,21 +95,21 @@
     let clearHiddenMeta = false;
     let sharedInputActionsEnabled = false;
     let hiddenSet = new Set();
-    let keywordMatchers = [];   // compiled from state.blockedKeywords
-    let commentMatchers = [];   // compiled from state.ytCommentKeywords
+    let keywordMatchers = [];
+    let commentMatchers = [];
     let blockedIndex = indexChannels([]);
     let sbWhitelistIndex = indexChannels([]);
     let configVersion = 0;
-    let lastSerialized = '';          // guard against echoing our own writes
-    let lastContextTarget = null;     // element under the last right-click
+    let lastSerialized = '';
+    let lastContextTarget = null;
     let menuOwnerTile = null;         // tile whose 3-dot menu button was last pressed
     let menuOwnerIsMain = false;      // menu opened from the main watch video, not a tile
-    let blackoutActive = false;       // current page is a blocked channel/video
+    let blackoutActive = false;
     let profileQuality = 'current';   // the active playback profile's, see onPlaybackProfile
     let qualityTarget = { vid: null, firstSeenAt: 0, settled: false };   // see applyMaxQuality
     let lastPointerDown = 0;          // timestamp of last pointerdown (menu-open hint)
     let lastNativeVolGesture = 0;     // last real interaction with YouTube's own volume control
-    let nativeVolPointerDown = false; // a pointer is currently held on YouTube's volume slider
+    let nativeVolPointerDown = false;
     let curChannelInfo = null;        // channel identity of the current channel page (per pass)
     let tileCache = new WeakMap();    // canonical tile -> { version, videoId, reason }
     let filterConfigSignature = '';
@@ -166,7 +162,6 @@
     cleanupLegacyAntiflash();
     beginFilterBoot();
 
-    // Selectors (shared by removal passes)
     const INNER_CONTAINERS = [
         'ytd-rich-item-renderer',
         'ytd-video-renderer',
@@ -425,7 +420,6 @@
         }
     `;
 
-    // 0. State load / save / derive
     // As YTB.cleanKeywords: a pattern over MAX_KEYWORD is left out whole.
     const MAX_KEYWORD = 2000;
     function cleanList(arr) {
@@ -674,7 +668,6 @@
         } catch (e) { /* no such list, or no storage on this page */ }
     }
 
-    // 1. Shorts CSS toggle
     function applyShortsCss(on) {
         let s = document.getElementById('ytb-shorts-style');
         if (on) {
@@ -717,7 +710,6 @@
         }
     }
 
-    // 2. Redirect /shorts/<id> -> /watch?v=<id>
     function redirectShortsUrl() {
         if (retired || !settings.enabled || !settings.blockShorts) return;
         if (location.pathname.startsWith('/shorts/')) {
@@ -731,7 +723,6 @@
         }
     }
 
-    // 3. Tile helpers
     function canonicalTile(tile) {
         if (!tile || !tile.closest) return null;
         let target = tile.matches && tile.matches(INNER_CONTAINERS)
@@ -823,7 +814,6 @@
             !!tile.querySelector('a[href^="/playlist?"], a[href*="start_radio=1"]');
     }
 
-    // The video whose community title, thumbnail and segments a tile shows.
     function communityVideoId(tile) {
         return tile && !isCollectionTile(tile) ? getVideoIdFromNode(tile) : null;
     }
@@ -1155,7 +1145,6 @@
         return inIndex(blockedIndex, info);
     }
 
-    // The same rules for one entry: which of them block this channel?
     function entryBlocks(c, info) {
         if (c.channelId && c.channelId === info.channelId) return true;
         if (c.handle && (c.handle.toLowerCase() === (info.handle || '').toLowerCase() ||
@@ -1171,7 +1160,6 @@
         return false;
     }
 
-    // 4. Removal passes
     function hideEl(el) {
         if (el && !el.classList.contains('ytb-removed')) el.classList.add('ytb-removed');
     }
@@ -1241,7 +1229,7 @@
     // Badges are few: scan them and walk up with closest().
     function removeMembersOnly() {
         document.querySelectorAll(MEMBERS_BADGE_CLASS_SEL).forEach(badge => {
-            if (badge.closest('.ytb-removed')) return;   // tile already hidden
+            if (badge.closest('.ytb-removed')) return;
             removeContainingTile(badge);
         });
         document.querySelectorAll(MEMBERS_BADGE_TEXT_HOSTS).forEach(badge => {
@@ -1254,7 +1242,7 @@
     // As members-only: scan commerce badges, skip free-with-ads, hide the tile.
     function removePaidVideos() {
         document.querySelectorAll(PAID_BADGE_SEL).forEach(badge => {
-            if (badge.closest('.ytb-removed')) return;   // tile already hidden
+            if (badge.closest('.ytb-removed')) return;
             if (!isPaidBadgeText(badge.getAttribute('aria-label') || badge.textContent)) return;
             removeContainingTile(badge);
         });
@@ -1265,7 +1253,6 @@
         return /^\/feed\/(history|you|library|playlists|downloads)(\/|$)/.test(location.pathname);
     }
 
-    // Which surface are we on, and is watched-hiding enabled for it?
     function watchedAllowedHere() {
         if (onOwnVideosPage()) return false;
         const p = location.pathname;
@@ -1768,7 +1755,6 @@
         processComments();
     }
 
-    /* ---- watch-page conveniences ------------------------------------- */
     function onWatchPage() {
         return YTBFeatures.isWatchPage(location);
     }
@@ -1983,7 +1969,7 @@
         const placedOk = !!el && (meta
             ? (el.parentElement === meta.parentElement && el.previousElementSibling === meta)
             : (el.parentElement === host));
-        if (el && el.dataset.ytbSig === sig && placedOk) return;   // nothing to do
+        if (el && el.dataset.ytbSig === sig && placedOk) return;
         if (!el) {
             el = document.createElement('div');
             el.id = 'ytb-channel-stats';
@@ -1992,7 +1978,7 @@
             if (meta && meta.parentElement) meta.parentElement.insertBefore(el, meta.nextSibling);
             else if (host) host.appendChild(el);
         }
-        if (el.dataset.ytbSig === sig) return;   // placement fixed, content already current
+        if (el.dataset.ytbSig === sig) return;
         el.dataset.ytbSig = sig;
         el.textContent = '';
         el.appendChild(statSpan('Watched',
@@ -2069,7 +2055,6 @@
         return sbWl.vid === watchVideoId() && sbWl.on;
     }
 
-    // Add/remove the current watch-page channel from the whitelist (called from the shield panel's toggle).
     function toggleSbWhitelist(info) {
         if (!info || (!info.handle && !info.channelId && !info.name)) return;
         const others = state.sbWhitelist.filter(c => !entryBlocks(c, info));
@@ -2109,11 +2094,11 @@
             if (sbState.vid !== watchVideoId()) return;
             const segs = sbState.segments;
             if (!segs || !segs.length) return;
-            if (currentChannelWhitelisted()) return;   // whitelisted: markers stay, no auto-skip
+            if (currentChannelWhitelisted()) return;
             if (Date.now() - sbLastSkipAt < 500) return;   // let the seek land
             const t = v.currentTime;
             for (const s of segs) {
-                if (s.noSkip) continue;   // user pressed Unskip on this one
+                if (s.noSkip) continue;
                 if (t >= s.start && t < s.end - 0.3) {
                     sbLastSkipAt = Date.now();
                     try { v.currentTime = s.end; } catch (e) { return; }
@@ -2183,7 +2168,6 @@
             });
             el.appendChild(close);
         }
-        // Re-attach if the player was rebuilt.
         if (el.parentElement !== player) player.appendChild(el);
         el.querySelector('.ytb-sbn-text').textContent = '⏭ Skipped ' + sbLabel(seg.category);
         el.querySelector('.ytb-sbn-report').style.display = seg.uuid ? '' : 'none';
@@ -2198,7 +2182,7 @@
     // SponsorBlock creation and voting panel, from the player button: mark start and end, nudge by 0.5 s, test the
     // jump, pick a category, submit; existing segments can be voted on. Both carry the local SponsorBlock user ID.
     let sbDraft = null;        // { vid, start, end|null, category }
-    let sbPreviewSeg = null;   // one-shot local skip test
+    let sbPreviewSeg = null;
 
     function fmtSbTime(s) {
         s = Math.max(0, s || 0);
@@ -2287,7 +2271,6 @@
         head.append(title, close);
         panel.appendChild(head);
 
-        // Per-channel whitelist toggle (segments stay visible; skipping off).
         const ownerInfo = getWatchPageOwnerInfo();
         if (ownerInfo && (ownerInfo.handle || ownerInfo.channelId || ownerInfo.name)) {
             const wlRow = document.createElement('div');
@@ -2306,7 +2289,6 @@
             panel.appendChild(wlRow);
         }
 
-        // Existing segments, with voting.
         const segs = (sbState.vid === watchVideoId() && sbState.segments) || [];
         if (segs.length) {
             const list = document.createElement('div');
@@ -2350,7 +2332,6 @@
             panel.appendChild(none);
         }
 
-        // Draft / creation area.
         const draft = document.createElement('div');
         draft.className = 'ytb-sbp-draft';
         const v = playerVideo();
@@ -2450,7 +2431,7 @@
         if (!settings.sbEnabled || !onWatchPage()) return;
         const vid = watchVideoId();
         if (!vid) return;
-        refreshSbWhitelist();   // cache this channel's whitelist state for the skip hook
+        refreshSbWhitelist();
         // "Unskip" and "Test skip" belong to the video they were made on.
         const notice = document.getElementById('ytb-sb-notice');
         if (notice && notice._vid !== vid) notice.classList.remove('ytb-show');
@@ -2630,7 +2611,7 @@
     function addSbBadge(container, vid) {
         const existing = container.querySelector(':scope > .ytb-sb-badge');
         if (existing) {
-            if (existing.dataset.vid === vid) return;   // already correct
+            if (existing.dataset.vid === vid) return;
             existing.remove();                          // tile recycled to a new video
         }
         if (getComputedStyle(container).position === 'static') container.style.position = 'relative';
@@ -2669,7 +2650,6 @@
         }
     }
 
-    /* ---- DeArrow: community titles (and optionally thumbnails) -------- */
     const deCache = new Map();          // vid -> {title, thumbTime} | 'pending'
     const deInFlight = new Set();
     const DE_CACHE_MAX = 800;
@@ -3424,7 +3404,6 @@
             // While a service pauses its cards stay queued: look less often.
         }, Date.now() < Math.max(sbRetryAt, deRetryAt) ? 5000 : 250);
     }
-    /* ---- Return YouTube Dislike ---------------------------------------- */
     function formatCount(n) {
         // Limits where rounding would print "1000K" or "1000M".
         if (n >= 999950000) return (n / 1e9).toFixed(1).replace(/\.0$/, '') + 'B';
@@ -3519,7 +3498,6 @@
         const label = formatCount(count);
         let target = b.querySelector(BUTTON_TEXT);
         if (!target) {
-            // Icon-only button: the count goes in a span of our own.
             target = b.querySelector('.ytb-ryd-count');
             if (!target) {
                 target = document.createElement('span');
@@ -3647,7 +3625,7 @@
             // Page identity only when channels are blocked. A newly learned name shows everything again, so this
             // comes before hiding.
             const pageInfo = state.blockedChannels.length ? getCurrentPageChannelInfo() : null;
-            enrichFromCurrentPage(pageInfo);   // learn missing identifiers, rebuild index if changed
+            enrichFromCurrentPage(pageInfo);
             // Tiles stay in their rows (moving them fought the renderer): display:contents in the CSS reflows the
             // grid.
             if (settings.blockShorts) removeShortsSurfaces();
@@ -3658,9 +3636,9 @@
             if (settings.hidePaidVideos) removePaidVideos();
             processWatchedProgress();
             // The global marker pass above handled progress bars: no per-card queries here.
-            const pageTiles = processTiles(null, false, false); // then apply ID/channel/title rules
-            processEndScreen();                // and the in-player end-screen suggestions
-            processComments();                 // comment keyword filtering (watch pages)
+            const pageTiles = processTiles(null, false, false);
+            processEndScreen();
+            processComments();
             // Menu scanning is expensive: only shortly after a press.
             if (Date.now() - lastPointerDown < 3000) injectCustomMenuItems();
             processBlackout(pageInfo);
@@ -3677,8 +3655,8 @@
             preventIdlePause();
             enforceAutoplayOff();
             autoExpandDescription();
-            ensureWatchedHook(playerVideo());   // record the video being watched
-            updateChannelWatchBadge();          // "Watched N / total" on channel pages
+            ensureWatchedHook(playerVideo());
+            updateChannelWatchBadge();
             ensureSponsorBlock();
             updateSbMarkers();
             pruneWatchTitleLeftovers();
@@ -3700,7 +3678,6 @@
         }
     }
 
-    // 5. Actions (hide video / block channel) + native don't-recommend
     function rememberHiddenVideo(id, node, channel) {
         if (!id) return;
         const image = node && node.querySelector &&
@@ -3737,7 +3714,6 @@
         if (!hiddenSet.has(id)) state.hiddenVideoIds.push(id);
         const chan = getChannelInfoFromNode(tile) || attributionChannel(tile, true);
         rememberHiddenVideo(id, tile, chan);
-        // Count it against this video's channel (separate from watched).
         if (WatchedDB) {
             if (chan) WatchedDB.recordChannelHidden(chan, id);
         }
@@ -3851,7 +3827,6 @@
         return el && el.offsetParent !== null;
     }
 
-    // The open video menu, whichever implementation: its items container and the "Don't recommend channel" node.
     function findOpenVideoMenu() {
         const nodes = document.querySelectorAll(MENU_ITEM_SELECTOR);
         let dnr = null, signal = null;
@@ -3933,7 +3908,6 @@
         return e;
     }
 
-    // Video of the open menu: its owner tile, or the main video when opened from its metadata.
     function resolveMenuVideoId() {
         if (menuOwnerTile) return getVideoIdFromNode(menuOwnerTile);
         if (menuOwnerIsMain) return watchVideoId();
@@ -4016,7 +3990,6 @@
     function injectCustomMenuItems() {
         const menu = menuOwnerTile || menuOwnerIsMain ? findOpenVideoMenu() : null;
         if (!menu) {
-            // No video menu open: drop any stray injected items.
             document.querySelectorAll('.ytb-menu-item').forEach(el => el.remove());
             return;
         }
@@ -4353,7 +4326,6 @@
         toast(what + BOOST_BLOCK_TOAST[block]);
     }
 
-    // A control was just moved: take the player's sound now.
     function ensureBoostGraph() {
         return playerSound.take();
     }
@@ -4446,7 +4418,6 @@
         return step;
     }
 
-    // Scroll over the player to change volume (0-100 native, 100-500 boosted).
     function onPlayerWheel(e) {
         if (retired || e.ctrlKey) return;     // Ctrl+wheel and a pinch zoom the page
         if (!settings.enabled || !settings.wheelVolume) return;
@@ -4563,7 +4534,6 @@
         const wrap = document.getElementById('ytb-boost-slider');
         if (!wrap || wrap.dataset.ytbOwner !== INSTANCE_ID) return;
         const v = playerVideo();
-        // Routed by something else: the slider shows why it can't be used.
         const block = boostBlock(v);
         const boosting = !block && (settings.volumeBoost || 1) > 1;
         // While boosting, YouTube's slider sits at 100%. A drop below means either the user dragged it (or used the
@@ -5043,14 +5013,12 @@
         return btn;
     }
 
-    // An on/off button: its colour, and the state a screen reader tells.
     function setPressed(btn, on) {
         if (!btn) return;
         btn.classList.toggle('ytb-on', on);
         btn.setAttribute('aria-pressed', String(on));
     }
 
-    // On in the settings, and on a player this add-on can route.
     function compressorActive() {
         return !!settings.ytCompressorOn && !boostBlock(playerVideo());
     }
@@ -5074,7 +5042,6 @@
         setPressed(document.querySelector('.ytb-comp-btn'), compressorActive());
     }
 
-    /* ---- A-B loop ---- */
     let loopState = { mode: 0, a: 0, b: 0, vid: null };   // 0 off, 1 A set, 2 looping
 
     function clearLoop() {
@@ -5116,7 +5083,6 @@
         setPressed(btn, loopState.mode !== 0);
     }
 
-    /* ---- screenshot ---- */
     function onShotClick() {
         const v = playerVideo();
         if (!v || !v.videoWidth) { toast('No frame to capture yet.'); return; }
@@ -5148,7 +5114,6 @@
     }
 
     function ensureExtraButtons() {
-        // Loop dropped on navigation to another video.
         if (loopState.vid && watchVideoId() !== loopState.vid) clearLoop();
         ensurePlayerButton('ytb-shot-btn', settings.ytShotButton,
             'Save a screenshot of the current frame (PNG)', 'shot', onShotClick);
@@ -5176,7 +5141,6 @@
         if (sbDraft && sbDraft.vid !== watchVideoId()) sbDraft = null;
     }
 
-    // 6. Toast
     let toastTimer = null;
     function toast(message, accent, onUndo) {
         let el = document.getElementById('ytb-toast');
@@ -5215,7 +5179,6 @@
         toastTimer = setTimeout(() => el.classList.remove('ytb-show'), onUndo ? 5000 : 2600);
     }
 
-    // 7. Wiring: context-menu target tracking + background messages
     document.addEventListener('contextmenu', (e) => {
         if (retired) return;
         lastContextTarget = e.target;
@@ -5234,7 +5197,7 @@
         if (!hiddenSet.has(id)) state.hiddenVideoIds.push(id);
         const chan = tile ? (getChannelInfoFromNode(tile) || attributionChannel(tile, true)) : null;
         rememberHiddenVideo(id, tile || still, chan);
-        if (WatchedDB) {   // count against the channel (separate from watched)
+        if (WatchedDB) {
             if (chan) WatchedDB.recordChannelHidden(chan, id);
         }
         if (still) hideEndStill(still, id);
@@ -5313,7 +5276,7 @@
     api.storage.onChanged.addListener((changes, area) => {
         if (retired || area !== 'local' || !changes[STORAGE_KEY]) return;
         const incoming = JSON.stringify(normalize(changes[STORAGE_KEY].newValue));
-        if (incoming === lastSerialized) return;     // our own write echoing back
+        if (incoming === lastSerialized) return;
         lastSerialized = incoming;
         state = normalize(changes[STORAGE_KEY].newValue);
         stateLoaded = true;
@@ -5350,7 +5313,6 @@
         return n;
     };
 
-    // 9. Boot
     function isExtensionMutationNode(node) {
         const el = node && node.nodeType === 1 ? node : node && node.parentElement;
         return !!(el && el.closest &&
@@ -5584,7 +5546,6 @@
             }
         });
 
-        // Shorts redirect lifecycle
         redirectShortsUrl();
         document.addEventListener('yt-navigate-start', redirectShortsUrl, true);
         document.addEventListener('yt-navigate-finish', redirectShortsUrl, true);

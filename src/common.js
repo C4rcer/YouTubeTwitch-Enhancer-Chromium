@@ -1,4 +1,3 @@
-// Shared helpers for the popup and options pages. Loaded as a plain script, so it exposes globals on window.
 /* global browser, chrome, YTBFeatures */
 const YTB = (function () {
     'use strict';
@@ -10,7 +9,7 @@ const YTB = (function () {
     // The one list of defaults. content.js and twitch.js keep copies of the fields they read;
     // tests/shared-constants.test.js fails when a copy drifts.
     const DEFAULT_SETTINGS = {
-        enabled: true,               // master switch for the whole extension
+        enabled: true,
         blockShorts: true,
         hideWatched: true,
         watchedThreshold: 90,
@@ -22,41 +21,40 @@ const YTB = (function () {
         watchedChannel: true,
         watchedPlaylists: false,
         blackoutBlockedChannels: true,
-        revealHidden: false,         // audit mode: show hidden tiles dimmed instead of removed
+        revealHidden: false,
         maxQuality: true,
         hideSidebarSpinner: true,
         reduceFlashing: true,
         hideEndScreen: true,
-        hidePromos: true,            // ads / promos / nudges (previously always on)
+        hidePromos: true,
         hideMixes: false,
         hidePlaylists: false,
         hideNewsShelves: false,
         hideMembersOnly: false,      // off by default: people may be members on some channels
-        hidePaidVideos: false,       // off by default: hide Pay-to-watch / Buy-or-rent tiles
-        hideCollabs: false,          // others' videos in which a blocked channel takes part
-        hideLive: false,             // streams that are live now, in feeds and search
-        hideUpcoming: false,         // premieres and streams that have not started
+        hidePaidVideos: false,
+        hideCollabs: false,
+        hideLive: false,
+        hideUpcoming: false,
         minVideoMinutes: 0,          // hide shorter videos in feeds and search (0 = off)
         maxVideoMinutes: 0,          // hide longer ones (0 = off)
-        syncBlockLists: false,       // mirror block lists via the browser's own sync
+        syncBlockLists: false,
         volumeBoost: 1,
         wheelVolume: true,
-        ytCompressorButton: true,    // 🎚 audio-compressor button in the player controls
+        ytCompressorButton: true,
         ytCompressorOn: false,       // compressor engaged (remembered across loads)
-        ytLoopButton: true,          // 🔁 A-B loop button in the player controls
-        ytShotButton: true,          // 📷 screenshot button in the player controls
+        ytLoopButton: true,
+        ytShotButton: true,
         ytSpeedDefault: 1,           // playback speed applied to each new (non-live) video
-        ytSpeedPerChannel: false,    // remember the last speed used per channel
-        ytSpeedHotkeys: true,        // [ and ] step speed, \ resets
-        ytNoPauseDialog: true,       // auto-dismiss "Video paused. Continue watching?"
-        ytDisableAutoplay: false,    // keep YouTube's up-next autoplay toggle off
-        ytAutoExpandDesc: false,     // auto-expand the watch-page description
-        ytOriginalAudio: false,      // the original sound instead of YouTube's dub
-        ytTranscriptWorkspace: true, // local transcript/chapter dock on watch pages
-        ytCollectionsEnabled: true,  // local collection filter on Subscriptions
-        // ---- Community data (opt-in; all off by default) ----
-        sbEnabled: false,            // SponsorBlock segment skipping (sponsor.ajay.app)
-        sbSkipSponsor: true,         //   which categories to skip while enabled
+        ytSpeedPerChannel: false,
+        ytSpeedHotkeys: true,
+        ytNoPauseDialog: true,
+        ytDisableAutoplay: false,
+        ytAutoExpandDesc: false,
+        ytOriginalAudio: false,
+        ytTranscriptWorkspace: true,
+        ytCollectionsEnabled: true,
+        sbEnabled: false,
+        sbSkipSponsor: true,
         sbSkipSelfpromo: true,
         sbSkipInteraction: true,
         sbSkipIntro: false,
@@ -64,47 +62,46 @@ const YTB = (function () {
         sbSkipPreview: false,
         sbSkipOfftopic: false,
         sbSkipFiller: false,
-        sbThumbnailBadges: true,     // green shield on tiles that already have segments
-        deArrowTitles: false,        // DeArrow community titles
+        sbThumbnailBadges: true,
+        deArrowTitles: false,
         deArrowThumbs: false,        // DeArrow thumbnails (heavier; their service renders them)
-        rydEnabled: false,           // Return YouTube Dislike counts
-        // ---- Twitch (www.twitch.tv) ----
-        twEnabled: true,             // master switch for the Twitch side
-        twAutoClaim: true,           // auto-click the channel-points "Claim Bonus" button
-        twAutoClaimDrops: true,      // auto-click drop "Claim Now" (inventory + in-chat callouts)
-        twAutoClaimMoments: true,    // auto-click "Claim Moment" chat callouts
+        rydEnabled: false,
+        twEnabled: true,
+        twAutoClaim: true,
+        twAutoClaimDrops: true,
+        twAutoClaimMoments: true,
         twAnonChat: false,           // connect to chat as an anonymous user (read-only;
                                      // you never appear in the viewer list). Needs reload.
         twEmotes: false,             // opt in to BTTV / FFZ / 7TV network lookups
-        twHideCarousel: true,        // hide (and pause) the front-page auto-playing carousel
+        twHideCarousel: true,
         twHideChat: false,           // visually hide the chat column (stays in the DOM so
                                      // point claiming keeps working)
-        twClipHelper: true,          // on-player Clip + "share last clip to chat" buttons
-        twClipDownload: true,        // Download button on clip pages
-        twCinemaButton: true,        // cinema-mode (darken page) button on the player
-        twMaxQuality: true,          // pin new streams to source quality
-        twHideExtensions: false,     // hide extension overlays/dock on the player
+        twClipHelper: true,
+        twClipDownload: true,
+        twCinemaButton: true,
+        twMaxQuality: true,
+        twHideExtensions: false,
         // Chat performance (0 = feature off / Twitch default behaviour)
-        twChatLineLimit: 0,          // max chat lines kept in the DOM (0 = Twitch default)
-        twChatBatchMs: 0,            // reveal new messages in batches every N ms
-        twSmoothScrollMs: 0,         // smooth-scroll new messages over N ms
+        twChatLineLimit: 0,
+        twChatBatchMs: 0,
+        twSmoothScrollMs: 0,
         twVolumeBoost: 1,            // in-player volume boost (1 = 100%, native)
-        twWheelVolume: true,         // scroll over the player to change volume / boost
+        twWheelVolume: true,
         twWheelOverExtensions: false, // the mouse passes through extension overlays, so the wheel reaches the player
-        twHideReruns: false,         // hide rerun-badged streams everywhere
-        twAltShading: false,         // alternate chat line backgrounds
-        twShowDeleted: false,        // keep moderator-deleted messages readable (struck through)
-        twTabComplete: true,         // Tab-complete third-party emote names in chat
-        twCompressorButton: true,    // 🎚 audio-compressor button on the player bar
+        twHideReruns: false,
+        twAltShading: false,
+        twShowDeleted: false,
+        twTabComplete: true,
+        twCompressorButton: true,
         twCompressorOn: false,       // compressor engaged (remembered across loads)
-        twShotButton: true,          // 📷 screenshot button on the player bar
-        twSpeedHotkeys: true,        // [ ] \ speed hotkeys on VODs and clips
-        twUptime: true,              // ⏱ stream uptime chip near the viewer count
-        twHoverPreviews: true,       // live thumbnail preview when hovering sidebar channels
-        twPlayerRecovery: true,      // bounded media-error recovery and status
-        twSeekStep: 10,              // configurable VOD/clip seek step in seconds
-        twSidebarTools: true,        // local sidebar search, favourites and groups
-        twChatOverlayButton: true,   // theater/fullscreen overlay-chat control
+        twShotButton: true,
+        twSpeedHotkeys: true,
+        twUptime: true,
+        twHoverPreviews: true,
+        twPlayerRecovery: true,
+        twSeekStep: 10,
+        twSidebarTools: true,
+        twChatOverlayButton: true,
         twChatOverlayOpacity: 0.82,
         twChatOverlayWidth: 380,
         twChatOverlayFontScale: 1,
@@ -112,9 +109,7 @@ const YTB = (function () {
         twChatOverlayAutoHide: false,
         twChatOverlayClickThrough: false,
         twChatOverlayInteraction: false,
-        // ---- YouTube extras ----
-        ytCinemaButton: true,        // cinema-mode (darken page) button on the player
-        // ---- Shared settings UI ----
+        ytCinemaButton: true,
         settingsTheme: 'system',
         settingsMode: 'basic',
         diagnosticsEnabled: true,
@@ -315,7 +310,6 @@ const YTB = (function () {
     }
     sameChannel.fields = ['channelId', 'handle', 'name'];
 
-    // Adds to data.blockedChannels (mutates). Returns true if newly added.
     function addChannel(data, info) {
         if (!info || (!info.handle && !info.channelId && !info.name)) return false;
         if (data.blockedChannels.some(c => sameChannel(c, info))) return false;
@@ -328,7 +322,6 @@ const YTB = (function () {
         return true;
     }
 
-    // Adds to data.sbWhitelist (mutates). Returns true if newly added.
     function addWhitelistChannel(data, info) {
         if (!info || (!info.handle && !info.channelId && !info.name)) return false;
         if (!Array.isArray(data.sbWhitelist)) data.sbWhitelist = [];
@@ -354,7 +347,6 @@ const YTB = (function () {
         return 'https://www.youtube.com/results?search_query=' + encodeURIComponent(c.name);
     }
 
-    /* ---- Twitch helpers ------------------------------------------------ */
 
     // "login", "@login" or a twitch.tv/<login> URL -> { login }. Logins are 4-25 of [a-z0-9_]; length is lenient.
     function parseTwitchChannelInput(str) {
@@ -448,7 +440,6 @@ const YTB = (function () {
         return { add, has: entry => keys(entry).some(key => (groups.get(key) || []).some(item => same(item, entry))) };
     }
 
-    // Merge an imported payload into current data (union of lists).
     function mergeImport(current, incoming) {
         const out = normalize(current);
         const inc = normalize(incoming);
@@ -484,7 +475,6 @@ const YTB = (function () {
             if (!twKws.has(k)) { twKws.add(k); addedKeywords++; }
         }
         out.twitchBlockedKeywords = [...twKws];
-        // Keyword-style lists added in 4.2: tags, chat filters, comment keywords.
         for (const field of ['twitchBlockedTags', 'twitchHighlightKeywords',
                              'twitchChatBlockKeywords', 'twitchChatBlockUsers',
                              'ytCommentKeywords']) {
@@ -617,7 +607,6 @@ const YTB = (function () {
         });
     }
 
-    /* ---- shared by the popup and both settings pages ---- */
 
     // Rebuilt lists keep ticks, scroll and focus with their row (data-key); a gone row passes focus to its successor.
     function keepPlace(list, rebuild, fallback) {

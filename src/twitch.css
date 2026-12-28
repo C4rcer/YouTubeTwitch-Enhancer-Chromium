@@ -3,7 +3,6 @@
     display: none !important;
 }
 
-/* Clip bar: a pill at the player's top right, clear of Twitch's stream info. */
 #ytbtw-clipbar {
     position: absolute;
     top: 10px;
@@ -33,7 +32,6 @@
     border-color: #9147ff;
 }
 
-/* Third-party emotes, sized like Twitch's 28px ones. */
 .ytbtw-emote {
     height: 28px;
     width: auto;
@@ -48,7 +46,6 @@
     display: none !important;
 }
 
-/* Chat filters: blocked lines vanish, highlights get a tint and an accent bar. */
 .ytbtw-chat-blocked {
     display: none !important;
 }
@@ -57,19 +54,16 @@
     box-shadow: inset 3px 0 0 #9147ff;
 }
 
-/* Show-deleted: the original text after Twitch's notice. */
 .ytbtw-deleted-restored {
     opacity: 0.65;
     text-decoration: line-through;
 }
 
-/* Compressor button active state. */
 #ytbtw-clipbar button.ytbtw-active {
     background: #9147ff;
     border-color: #9147ff;
 }
 
-/* Uptime chip. */
 #ytbtw-uptime {
     margin-left: 10px;
     color: #bf94ff;
@@ -111,7 +105,6 @@ html.tw-root--theme-light #ytbtw-uptime {
     cursor: pointer;
 }
 
-/* Boost slider after Twitch's volume control, while native volume is at 100%; 100-500%. */
 #ytbtw-boost {
     display: inline-flex;
     align-items: center;
@@ -168,7 +161,6 @@ html.tw-root--theme-light #ytbtw-uptime {
     opacity: 1;
 }
 
-/* Emote picker button and its searchable panel above the chat input. */
 #ytbtw-picker-btn {
     box-sizing: border-box;
     width: 34px;
@@ -247,7 +239,6 @@ html.tw-root--theme-light #ytbtw-uptime {
     max-width: 84px;
 }
 
-/* Clip download button (clip pages). */
 #ytbtw-clipdl {
     position: fixed;
     right: 18px;
@@ -265,7 +256,6 @@ html.tw-root--theme-light #ytbtw-uptime {
 #ytbtw-clipdl:hover { background: #772ce8; }
 #ytbtw-clipdl:disabled { opacity: 0.7; cursor: default; }
 
-/* Toast, as on YouTube. */
 #ytbtw-toast {
     position: fixed;
     left: 50%;

@@ -71,7 +71,6 @@ html[data-ytb-reveal] .ytb-removed:hover {
     opacity: 0.8 !important;
 }
 
-/* Volume readout while scrolling over the player. */
 #ytb-vol-overlay {
     position: absolute;
     top: 12px;
@@ -90,7 +89,6 @@ html[data-ytb-reveal] .ytb-removed:hover {
     opacity: 1;
 }
 
-/* Boost slider after YouTube's volume control, shown while native volume is at 100%; 100-500%. */
 #ytb-boost-slider {
     display: inline-flex;
     align-items: center;
@@ -136,7 +134,6 @@ html[data-ytb-reveal] .ytb-removed:hover {
     z-index: 9999998;
     cursor: pointer;
 }
-/* Extra player buttons: 24x24 SVG icons scaled like YouTube's; active is amber. */
 .ytb-extra-btn {
     vertical-align: top;
 }
@@ -160,7 +157,6 @@ html[data-ytb-reveal] .ytb-removed:hover {
     opacity: 1;
 }
 
-/* Post-skip notice with Unskip. */
 #ytb-sb-notice {
     position: absolute;
     top: 12px;
@@ -211,7 +207,6 @@ html[data-ytb-reveal] .ytb-removed:hover {
     opacity: 1;
 }
 
-/* SponsorBlock creation and voting panel. */
 #ytb-sb-panel {
     position: absolute;
     right: 12px;
@@ -345,7 +340,6 @@ button.ytb-ryd-btn {
     line-height: 1;
 }
 
-/* SponsorBlock "has segments" thumbnail badge, top left. */
 .ytb-sb-badge {
     position: absolute;
     top: 4px;
@@ -372,7 +366,6 @@ button.ytb-ryd-btn {
     fill: #fff;
 }
 
-/* Segment markers on the progress bar. */
 #ytb-sb-markers {
     position: absolute;
     inset: 0;
@@ -385,7 +378,6 @@ button.ytb-ryd-btn {
     opacity: 0.7;
 }
 
-/* "Watched N / total · Hidden M" under the channel header's metadata, in its font and colour. */
 #ytb-channel-stats {
     display: flex;
     align-items: center;
@@ -408,7 +400,6 @@ button.ytb-ryd-btn {
     opacity: 0.6;
 }
 
-/* Content-script toast. */
 #ytb-toast {
     position: fixed;
     left: 50%;
@@ -497,7 +488,6 @@ button.ytb-ryd-btn {
 
 /* Blackout: a blocked channel's page or video becomes a black panel; watch-page suggestions (#secondary) stay. */
 
-/* Watch page: player, metadata and comments. */
 ytd-watch-flexy.ytb-blackout #primary-inner > *:not(#ytb-blackout-panel) {
     display: none !important;
 }

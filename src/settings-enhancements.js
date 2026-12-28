@@ -1,5 +1,3 @@
-// Settings layer for shared controls, profiles, privacy, data management and diagnostics. Persists only through
-// YTB.load()/YTB.save(); pure helpers exported for tests.
 (function (root, factory) {
     'use strict';
     const api = factory(root && root.YTBFeatures);
@@ -109,7 +107,6 @@
         return handle ? 'handle:' + handle.toLowerCase() : '';
     }
 
-    // keyOf turns what was typed in front of the "=" into that key.
     function parseChannelRules(value, profileIds, keyOf) {
         const valid = new Set(profileIds || []);
         const rules = {};
@@ -205,7 +202,6 @@
 
     function schedule(win) {
         const start = () => boot(win).catch(error => {
-            // Do not compromise the established settings page if enhancements fail.
             if (win.console && win.console.warn) win.console.warn('Settings enhancements unavailable', error);
         });
         if (win.document.readyState === 'loading') win.document.addEventListener('DOMContentLoaded', start, { once: true });
@@ -268,7 +264,6 @@
         };
         const redraw = (part, draw) => { drawn.delete(part); draw(); };
 
-        // For saving handlers: a refused write puts the page back to what is stored, with no success message.
         const saving = handler => async event => {
             try { await handler(event); }
             catch (error) {
@@ -323,7 +318,6 @@
         }
         applyTheme(data.settings.settingsTheme);
 
-        /* ---------------- Settings navigation and discovery ---------------- */
         const toolbar = node('div', { class: 'ytb-settings-toolbar', 'aria-label': 'Settings tools' });
         const siteNav = node('nav', { class: 'ytb-site-nav', 'aria-label': 'Site settings' }, [
             node('a', { href: 'options.html', class: site === 'youtube' ? 'active' : '', text: 'YouTube' }),
@@ -436,7 +430,6 @@
         const footer = doc.querySelector('.footer');
         footer ? footer.before(enhancementRoot) : doc.body.append(enhancementRoot);
 
-        /* ---------------- Site feature switches ---------------- */
         const siteFeaturesSection = section(
             site === 'twitch' ? 'Twitch experience' : 'YouTube experience',
             'Enable or pause the new local workspace features independently.'
@@ -484,7 +477,6 @@
             for (const [key, input] of siteFeatureInputs) input.checked = data.settings[key] !== false;
             if (twitchSeekStep) YTB.showValue(twitchSeekStep, data.settings.twSeekStep);
         }
-        /* ---------------- C1: configurable input actions ---------------- */
         const bindingsSection = section('Input actions', 'Assign keyboard, auxiliary-mouse, or wheel gestures. Bindings are ignored while you type in a field.', true);
         const bindingsEnabled = node('input', { type: 'checkbox' });
         const bindingsTable = node('div', { class: 'ytb-bindings-table' });
@@ -580,11 +572,10 @@
                 current.inputBindings[site] = F.defaultInputBindings()[site];
                 current.settings[site === 'youtube' ? 'ytSpeedHotkeys' : 'twSpeedHotkeys'] = true;
             });
-            redraw('bindings', renderBindings);     // also when only the draft differed
+            redraw('bindings', renderBindings);
             setStatus(bindingsWarning, 'Default bindings restored.');
         }));
 
-        /* ---------------- C2: profiles and per-channel rules ---------------- */
         const profilesSection = section('Playback profiles', 'Profiles can control speed, boost, quality, captions and compressor state globally or for a channel.', true);
         const profileSelect = node('select', { 'aria-label': 'Playback profile' });
         const activeProfile = node('select', { 'aria-label': 'Active playback profile' });
@@ -710,7 +701,7 @@
                 profile.captions = profileCaptions.value;
                 profile.compressor = profileCompressor.value;
             });
-            redraw('profile', renderProfiles);      // as it was stored
+            redraw('profile', renderProfiles);
             setStatus(profileStatus, 'Profile saved.');
         }));
         duplicateProfile.addEventListener('click', saving(async () => {
@@ -778,7 +769,6 @@
                 ? ' A rule by channel ID only works where YouTube links the channel by its ID, so use the @handle if you can.' : ''));
         }));
 
-        /* ---------------- U1: named settings presets ---------------- */
         const presetsSection = section('Settings presets', 'Save the current simple on/off and numeric settings as a named preset. Lists and histories are never included.', true);
         const presetName = node('input', { type: 'text', maxlength: '60', placeholder: 'Preset name', 'aria-label': 'Preset name' });
         const savePreset = node('button', { type: 'button', text: 'Save current settings' });
@@ -831,7 +821,6 @@
             setStatus(presetStatus, 'Preset saved.');
         }));
 
-        /* ---------------- U2/U3: privacy and accessibility ---------------- */
         const privacySection = section('Privacy and network access', 'Filtering, preferences, lists, profiles and diagnostics stay in extension storage. The integrations below make requests only while enabled.');
         const privacyList = node('div', { class: 'ytb-privacy-list' });
         const privacyNote = node('p', { class: 'muted', text: 'No custom enhancer backend is used. Normal YouTube and Twitch traffic remains subject to those sites’ privacy policies.' });
@@ -849,7 +838,6 @@
             }
         }
 
-        /* ---------------- U4: backup, preview, merge and reset ---------------- */
         const dataSection = section('Data, backup and reset', 'Preview a backup before merging selected categories. Reset actions require confirmation.', true);
         const exportBackup = node('button', { type: 'button', text: 'Download configuration backup' });
         const chooseImport = node('button', { type: 'button', text: 'Choose backup to preview' });
@@ -1014,7 +1002,6 @@
             setStatus(dataStatus, 'Configuration reset.' + undoHint());
         }));
 
-        /* ---------------- U5: redacted diagnostics and undo ---------------- */
         const diagnosticsSection = section('Diagnostics and recent actions', 'Diagnostics omit URLs, channel names, video IDs and message content. Recent enhancement actions can be undone locally for seven days.', true);
         const diagnosticsPre = node('pre', { class: 'ytb-diagnostics' });
         const copyDiagnostics = node('button', { type: 'button', text: 'Copy redacted diagnostics' });
@@ -1090,7 +1077,6 @@
 
         enhanceSections();
         renderAll();
-        // Rebuild the table of contents now dynamic sections exist.
         [...enhancementRoot.children].forEach(item => {
             item.classList.add('ytb-settings-section');
             if (isAdvancedTitle(item.dataset.ytbTitle || '')) item.classList.add('ytb-advanced');

@@ -10,7 +10,6 @@
 (function () {
     'use strict';
 
-    /* ---- anonymous chat (must run before Twitch's own scripts) ---- */
     let anonChat = false, anonShim = false;
     function setAnonChat(on) {
         anonChat = on;
@@ -43,7 +42,6 @@
         console.warn('[YT/Twitch Enhancer] ' + what + ': search limit reached, so this feature does nothing here.');
     }
 
-    /* ---- Slate editor via the chat input's React fiber ---- */
     function chatEditor() {
         try {
             const input = document.querySelector('div[data-a-target="chat-input"]');

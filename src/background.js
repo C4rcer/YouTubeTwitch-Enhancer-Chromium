@@ -1,5 +1,3 @@
-// Background (the MV3 service worker, loaded by background-sw.js after common.js): context menus, community-data
-// lookups for the content scripts, and the storage.sync mirror of the block lists (storage.local stays the truth).
 /* global YTB, YTBFeatures */
 (function () {
     'use strict';
@@ -9,7 +7,6 @@
     const TW_PATTERNS = ['https://www.twitch.tv/*'];
     const HAS_MENUS = !!api.contextMenus;
 
-    /* ---------------- context menus ---------------- */
     const MENUS = [
         ['ytb-block-channel', 'Block this YouTube channel', YT_PATTERNS],
         ['ytb-hide-video', 'Hide this video', YT_PATTERNS],

@@ -208,7 +208,6 @@ label.toggle .t-text > .network-badge { align-self: flex-start; margin: 2px 0; }
     .kofi .heart { animation: none; }
 }
 
-/* The store rating link sits beside .kofi as a quieter outline pill. */
 .support-links {
     display: inline-flex;
     flex-wrap: wrap;
@@ -257,7 +256,6 @@ label.toggle .t-text > .network-badge { align-self: flex-start; margin: 2px 0; }
 .muted { color: var(--muted); }
 .hidden { display: none !important; }
 
-/* Site switcher: red for YouTube, purple for Twitch. */
 .site-tabs {
     display: inline-flex;
     background: var(--panel-2);

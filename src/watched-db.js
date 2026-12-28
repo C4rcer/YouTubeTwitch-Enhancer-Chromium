@@ -27,11 +27,10 @@
     const LOAD_RETRY_MAX = 30000;
     const FLUSH_DELAY = 2000;              // write after the current scan goes quiet
     const FLUSH_MAX_WAIT = 10000;           // but never defer active changes forever
-    const MAX_CHANNEL_IDS = 200000;        // per-channel safety bound
+    const MAX_CHANNEL_IDS = 200000;
 
-    /* ---- in-memory state ---- */
-    const shards = new Array(SHARD_COUNT); // Array<Set<string>>
-    const watchedOps = new Array(SHARD_COUNT); // per-ID remove/restore operations
+    const shards = new Array(SHARD_COUNT);
+    const watchedOps = new Array(SHARD_COUNT);
     for (let i = 0; i < SHARD_COUNT; i++) {
         shards[i] = new Set();
         watchedOps[i] = new Map();
@@ -61,8 +60,6 @@
     const operationOrigin = makeEpoch();
     let operationClock = 0;
 
-    // ---- helpers ----
-    // djb2 hash to a bucket index.
     function shardOf(id) {
         let h = 5381;
         for (let i = 0; i < id.length; i++) h = ((h << 5) + h + id.charCodeAt(i)) | 0;
@@ -517,12 +514,10 @@
         if ((dirtyShards.size || dirtyOpShards.size || channelsDirty ||
              metaDirty || hiddenOpsDirty) && !flushTimer) scheduleFlush();
     }
-    /* ================= public API: watched set ================= */
     function isWatched(id) {
         return !!id && shards[shardOf(id)].has(id);
     }
 
-    // Returns true if the ID was newly added (false if already present).
     function markWatched(id) {
         if (!loaded || clearInFlight || epochResetApplying) {
             if (!loaded) ensureLoaded().catch(() => {});
@@ -564,7 +559,6 @@
     function count() { return totalCount; }
     function revision() { return dataRevision; }
 
-    /* ================= public API: channel records ================= */
     function ensureChannelRec(info) {
         if (!loaded || clearInFlight || epochResetApplying) {
             if (!loaded) ensureLoaded().catch(() => {});
@@ -580,7 +574,6 @@
             };
             channelsDirty = true;
         } else {
-            // Learn identifiers we didn't have when the record was created.
             if (info.handle && !rec.handle) { rec.handle = info.handle; channelsDirty = true; }
             if (info.channelId && !rec.channelId) { rec.channelId = info.channelId; channelsDirty = true; }
             if (info.name && !rec.name) { rec.name = info.name; channelsDirty = true; }
@@ -588,7 +581,6 @@
         return rec;
     }
 
-    // Attribute a watched video to a channel (the numerator of the badge).
     function recordChannelVideo(info, id) {
         if (!id || !watchedOperationAllows(id)) return;
         const rec = ensureChannelRec(info);
@@ -598,7 +590,6 @@
         scheduleFlush();
     }
 
-    // Credit a hidden video to a channel ("Hidden N"), counted apart from watched.
     function recordChannelHidden(info, id) {
         if (!id) return;
         const rec = ensureChannelRec(info);
@@ -613,7 +604,6 @@
         scheduleFlush();
     }
 
-    // Drop a video from every channel's hidden tally (used when a hide is undone).
     function removeHidden(id) {
         if (!loaded || clearInFlight || epochResetApplying || !id) return;
         let changed = false;
@@ -629,7 +619,6 @@
         if (changed) { channelsDirty = true; scheduleFlush(); }
     }
 
-    // Record the channel's total video count (scraped from the channel page).
     function setChannelTotal(info, total) {
         if (!(total >= 0)) return;
         const rec = ensureChannelRec(info);
@@ -648,7 +637,6 @@
             : { watched: 0, total: null, hidden: 0 };
     }
 
-    /* ================= public API: import / export / clear ================= */
     function exportData() {
         const ids = [];
         for (let i = 0; i < SHARD_COUNT; i++) for (const id of shards[i]) ids.push(id);
@@ -757,7 +745,6 @@
 
             await api.storage.local.set(empty);
         } catch (e) {
-            // Restore the durable generation if the reset itself failed.
             storageEpoch = previousEpoch;
             loaded = false;
             loadingPromise = null;

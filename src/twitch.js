@@ -1,6 +1,3 @@
-// Twitch content script (www.twitch.tv; on clips.twitch.tv it only records new clips): hides cards by channel,
-// category, keyword and tag, and adds the chat, player and claim tools. Page-world work (React fibers, the chat
-// editor, the Apollo cache) goes to src/page-twitch.js over postMessage: see the "page bridge" helpers.
 (function () {
     'use strict';
 
@@ -55,7 +52,6 @@
     // (key below); init() also sends it, since Twitch connects to chat after its scripts load.
     const ANON_LS_KEY = 'ytbtw-anon';
 
-    /* ---- live state ------------------------------------------------ */
     let state = {
         twitchBlockedChannels: [],
         twitchBlockedCategories: [],
@@ -118,7 +114,6 @@
         catch (e) { return m[1].toLowerCase(); }
     }
 
-    // 0. State load / derive
     // As YTB.cleanKeywords: a pattern over MAX_KEYWORD is left out whole.
     const MAX_KEYWORD = 2000;
     function cleanList(arr) {
@@ -307,7 +302,6 @@
         }
     }
 
-    // 1. Max-quality pin
     // The player reads these keys at start: the "highest available" flag plus a fresh s-qs-ts select Source.
     const PIN_MARKER = 'ytbtw-quality-pinned';
     function applyQualityPin() {
@@ -325,7 +319,6 @@
         } catch (e) { /* storage blocked; nothing to do */ }
     }
 
-    // 2. Card hiding (channels / categories / keywords)
     function cellOf(el) {
         // The grid cell is the nearest direct child of a .tw-tower (shelves and directory grids).
         return el.closest('.tw-tower > *') || null;
@@ -346,7 +339,6 @@
                 break;
             }
         }
-        // Category: the card's category link.
         const catLink = art.querySelector('a[href^="/directory/category/"], a[href^="/directory/game/"]');
         if (catLink) {
             const slug = catSlugFromHref(catLink.getAttribute('href'));
@@ -354,7 +346,6 @@
             const catText = (catLink.textContent || '').toLowerCase().trim();
             if (catText && blockedCatNames.has(catText)) return true;
         }
-        // Title keywords.
         if (keywordMatchers.length) {
             const titleEl = art.querySelector('h4[title], h3[title], h4, h3');
             const text = ((titleEl && (titleEl.getAttribute('title') || titleEl.textContent)) || '').toLowerCase();
@@ -767,7 +758,6 @@
         if (claimed) toast('Claimed drop', '');
     }
 
-    // Click every enabled claim control on the inventory page (known label or stable attribute). Returns the count.
     function claimInventoryHere() {
         const els = [...document.querySelectorAll(
             'main a[data-a-target*="claim" i], main button[data-a-target*="claim" i], ' +
@@ -860,7 +850,6 @@
         autoClaimMoments();
     }
 
-    // 5. Clip helper: on-player buttons + share-last-clip-to-chat
     const CLIP_INTENT_KEY = 'twClipIntentAt';
     const LAST_CLIP_KEY = 'twLastClip';
     // The stream's and the clip's tab pass these on through storage; in a private window through the background's
@@ -1087,7 +1076,6 @@
         } else if (!draft && await chatSend(clip.url)) {
             // chatSend reports the outcome
         } else {
-            // Fallback: put the link on the clipboard and focus chat.
             try {
                 await navigator.clipboard.writeText(clip.url);
                 const input = document.querySelector('div[data-a-target="chat-input"]');
@@ -1189,7 +1177,7 @@
     let emoteFetchInFlight = false;
     let emoteLastFailAt = 0;
     let emoteRoundNo = 0;           // only the newest round may publish
-    let emoteRoundId;               // the channel that round is for
+    let emoteRoundId;
     let emoteRetry = null;          // { at, run }: sources that failed in it
     const EMOTE_RETRY_MS = [60000, 300000, 900000];
 
@@ -1329,8 +1317,6 @@
         for (let i = 0; i < excess; i++) lines[i].classList.add('ytbtw-chat-trimmed');
     }
 
-    // Chat filters: block (CSS-hidden) and highlight words and users, on each new line and the backlog when lists
-    // change.
     function fragmentText(node) {
         if (node.nodeType === 3) return node.data;
         if (node.nodeType !== 1) return '';
@@ -1379,7 +1365,6 @@
         }
     }
 
-    // Re-apply the filters to the visible backlog after a list change.
     function chatFilterSweep() {
         if (!chatContainer || lastSweptCfg === chatCfgVersion) return;
         lastSweptCfg = chatCfgVersion;
@@ -1454,7 +1439,6 @@
         tabState = st;
     }, true);
 
-    // ---- emotes ----
     // The numeric channel id (for the emote APIs) is on the chat input's fiber; page-twitch.js reads it for the next
     // pass.
     // The id goes with its channel, so the last one's emotes do not follow.
@@ -1592,7 +1576,6 @@
                         };
                     }
                 } else {
-                    // Every provider failed (network, permissions): retry later.
                     publish();
                     emoteGlobalsLoaded = false;
                     emoteLastFailAt = Date.now();
@@ -1647,7 +1630,6 @@
     // settleBoost).
     let volumeMovedAt = 0, volumePointerDown = false, boostResting = false;
     let settledPlayer = null, settledVolume = null;
-    // Scroll volume: the player with the wheel listener, touchpad pixels toward the next step, and timers.
     let wheelPlayer = null, wheelSum = 0, wheelSumAt = 0, wheelNoticeAt = 0;
     let volOverlayTimer = null, boostSaveTimer = null;
 
@@ -1696,7 +1678,6 @@
         toast(what + BOOST_BLOCK_TOAST[block], '');
     }
 
-    // On in the settings, and on a player this add-on can route.
     function compressorActive() {
         return !!settings.twCompressorOn && !boostBlock(playerVideo());
     }
@@ -1705,7 +1686,6 @@
         setPressed(document.querySelector('#ytbtw-clipbar .ytbtw-comp-btn'), compressorActive());
     }
 
-    // An on/off button: its colour, and the state a screen reader tells.
     function setPressed(btn, on) {
         if (!btn) return;
         btn.classList.toggle('ytbtw-active', on);
@@ -1731,7 +1711,6 @@
         return true;
     }
 
-    // A control was just moved: take the player's sound now.
     function ensureBoostGraph() {
         return playerSound.take();
     }
@@ -1832,7 +1811,6 @@
         settleBoost(v);
         const wrap = document.getElementById('ytbtw-boost');
         if (!wrap || wrap.dataset.ytbtwOwner !== INSTANCE_ID) return;
-        // Routed by something else: the slider shows why it can't be used.
         const block = boostBlock(v);
         const atMax = atFullVolume(v) && !v.muted;
         wrap.classList.toggle('ytbtw-hide', !atMax);
@@ -1861,7 +1839,6 @@
             if (existing) existing.remove();
             return;
         }
-        // Insert right after the layout cell housing the native volume range.
         const anchor = volInput.parentElement && volInput.parentElement.parentElement;
         if (!anchor || !anchor.parentElement) return;
         let wrap = existing;
@@ -2012,7 +1989,6 @@
         return step;
     }
 
-    // Scroll over the player to change volume: Twitch's own up to 100%, the boost from there to 500%.
     function onPlayerWheel(e) {
         if (retired || e.ctrlKey) return;
         if (!settings.twEnabled || !settings.twWheelVolume) return;
@@ -2053,7 +2029,6 @@
         updateBoostUI();
     }
 
-    // Third-party emote picker beside Twitch's: searchable, channel and global; a click types the name into chat.
     function ensureEmotePicker() {
         const anchor = document.querySelector('button[data-a-target="emote-picker-button"]');
         const existing = document.getElementById('ytbtw-picker-btn');
@@ -2346,7 +2321,6 @@
         chip.textContent = '⏱ ' + formatUptime(Date.now() - uptimeCache.start);
     }
 
-    // 6g. Sidebar hover previews: Twitch's live preview JPEG beside the entry under the cursor, one image per hover.
     let previewTimer = null;
 
     function hidePreview() {
@@ -2384,10 +2358,8 @@
         if (!card) { hidePreview(); return; }
         const a = card.matches('a[href]') ? card : card.querySelector('a[href]');
         const login = a && loginFromHref(a.getAttribute('href'));
-        // Skip offline rows (grey avatar) and blocked channels.
         const offline = card.querySelector('[class*="offline" i], .side-nav-card__avatar--offline');
         if (!login || offline || blockedLogins.has(login)) { hidePreview(); return; }
-        // Already showing this channel: don't rebuild on every mouse move.
         const shown = document.getElementById('ytbtw-preview');
         if (shown && shown.dataset.login === login) return;
         clearTimeout(previewTimer);
@@ -2398,7 +2370,6 @@
     // The sidebar sits at the window's edge: nothing is moused over after that.
     document.addEventListener('mouseout', (e) => { if (!e.relatedTarget) hidePreview(); }, true);
 
-    // 7. Toast
     let toastTimer = null;
     function toast(message, accent, onUndo) {
         let el = document.getElementById('ytbtw-toast');
@@ -2435,7 +2406,6 @@
         toastTimer = setTimeout(() => el.classList.remove('ytbtw-show'), onUndo ? 5000 : 2600);
     }
 
-    // 8. Context-menu actions relayed from the background script
     document.addEventListener('contextmenu', (e) => {
         if (retired) return;
         lastContextTarget = e.target;
@@ -2525,7 +2495,6 @@
                 return name ? (categoryByName(name) || { slug: '', name }) : null;
             }
         }
-        // Category page itself, or the stream's category link on a channel page.
         const pageSlug = catSlugFromHref(location.pathname);
         if (pageSlug) return { slug: pageSlug, name: '' };
         if (COLLECTION_PATH_RE.test(location.pathname)) return { slug: '', collection: true };
@@ -2576,7 +2545,6 @@
         }
     });
 
-    // 9. Incremental main pass + boot
     // A profile's boost applies while its channel plays; a channel whose profile has none gets the user's own boost.
     function applyPlaybackProfile(detail) {
         const wanted = detail && detail.volumeBoost != null ? Number(detail.volumeBoost) : null;
@@ -2848,7 +2816,6 @@
         if (!IS_MOBILE) initTwitchExperience();
         if (IS_CLIPS_HOST) {
             refreshInputActions();
-            // Clip-recorder mode + local player controls; no card scanning.
             startLifecycleInterval(() => {
                 clipsRecorderTick();
                 ensureClipDownload();

@@ -27,7 +27,7 @@
         const doc = win.document;
         const refused = new WeakSet();
         const failed = new WeakSet();
-        const sources = new WeakMap();      // player -> its source node, kept as long as the player
+        const sources = new WeakMap();
         let ctx = null, input = null, comp = null, out = null;
         let compWired = null;
         let routedAny = false;
@@ -137,7 +137,6 @@
             return true;
         }
 
-        // Starts a saved boost or compressor once that is possible; called on every event that can make it so.
         function start() {
             if (retired) return;
             apply();

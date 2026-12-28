@@ -1,5 +1,3 @@
-// Twitch sidebar, chat overlay, player recovery and diagnostics. No network code: rendered state, media element APIs,
-// storage.local.
 (function (root, factory) {
     'use strict';
 
@@ -72,7 +70,6 @@
             return { recoverable: false, kind: 'inactive' };
         }
 
-        // Paused without an error message on screen: the viewer paused it.
         if (state.paused && !state.hasErrorNode) return { recoverable: false, kind: 'inactive' };
 
         const code = Number(state.mediaErrorCode) || 0;

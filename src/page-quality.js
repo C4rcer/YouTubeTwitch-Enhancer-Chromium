@@ -121,7 +121,6 @@
         } catch (err) { /* no tracks to choose from, or YouTube changed its player */ }
     }
 
-    // ytb-max-quality state for the video in the URL.
     const QUALITY_SETTLE_MS = 5000;
     let qualityTarget = { vid: null, firstSeenAt: 0, settled: false };
 

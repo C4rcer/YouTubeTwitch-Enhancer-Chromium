@@ -74,7 +74,6 @@
     const PAGE_SIZE = 500;
     const listPages = { channels: 0, categories: 0 };
 
-    // Chip lists all behave identically: an input + Add button feeding a string array, rendered as removable chips.
     const CHIP_LISTS = [
         { input: 'kwInput', btn: 'kwBtn', list: 'kwList', field: 'twitchBlockedKeywords',
           what: 'keyword', empty: 'No keywords yet — streams are never filtered by title.' },
@@ -98,7 +97,6 @@
         return output;
     }
 
-    // Saves, redraws, then says `message`; a refused write puts the page back to what is stored and says so.
     async function commit(message, recent) {
         if (recent && window.YTBFeatures && data.settings.recentActionsEnabled !== false) {
             data.recentActions = window.YTBFeatures.addRecentAction(data.recentActions, {
@@ -170,7 +168,6 @@
         YTB.keepPlace(list, build, els.filterInput);
     }
 
-    /* ---- rendering ---- */
     function render() {
         renderChannels();
         renderCategories();
@@ -359,7 +356,6 @@
         });
     }
 
-    /* ---- actions ---- */
     async function addChannel() {
         const info = YTB.parseTwitchChannelInput(els.chInput.value);
         if (!info) { status('Enter a Twitch channel name or URL.', true); return; }

@@ -96,7 +96,6 @@
         watchedStatus: $('watched-status')
     };
 
-    // Watched database (src/watched-db.js); absent if it failed to load, then the section says "unavailable".
     const WDB = window.YTBWatchedDB || null;
 
     const PAGE_SIZE = 500;
@@ -112,7 +111,6 @@
         return output;
     }
 
-    // Saves, redraws, then says `message`; a refused write puts the page back to what is stored and says so.
     async function commit(message, recent) {
         if (recent && window.YTBFeatures && data.settings.recentActionsEnabled !== false) {
             data.recentActions = window.YTBFeatures.addRecentAction(data.recentActions, {
@@ -184,7 +182,6 @@
         YTB.keepPlace(list, build, els.filterInput);
     }
 
-    /* ---- rendering ---- */
     function render() {
         renderChannels();
         renderVideos();
@@ -261,7 +258,6 @@
         sel.value = val;
     }
 
-    /* ---- watched-history database ---- */
     function watchedStatus(msg, isErr) {
         YTB.say(els.watchedStatus, msg, isErr, 6000);
     }
@@ -532,7 +528,6 @@
         return d;
     }
 
-    /* ---- actions ---- */
     async function addChannel() {
         const info = YTB.parseChannelInput(els.addInput.value);
         if (!info) { status(YTB.channelInputError(els.addInput.value), true); return; }
@@ -633,7 +628,7 @@
         data.settings.ytSpeedDefault = YTB.clampSpeed(els.speed.value);
         data.settings.minVideoMinutes = els.minlen.value;
         data.settings.maxVideoMinutes = els.maxlen.value;
-        [els.speed, els.minlen, els.maxlen].forEach(el => { el._shown = null; });   // show them as they were stored
+        [els.speed, els.minlen, els.maxlen].forEach(el => { el._shown = null; });
         data.settings.ytSpeedHotkeys = els.speedkeys.checked;
         data.settings.ytSpeedPerChannel = els.speedchan.checked;
         data.settings.ytCompressorButton = els.comp.checked;
