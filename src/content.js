@@ -5451,6 +5451,12 @@
         return false;
     }
 
+    // What a copy may have open. Firefox ends the old copy at an update without telling it, so the new one looks too.
+    function removeOpenParts() {
+        document.querySelectorAll('#ytb-dim, #ytb-sb-notice, #ytb-sb-panel, #ytb-toast, #ytb-vol-overlay')
+            .forEach(el => el.remove());
+    }
+
     function retireInstance() {
         retired = true;
         window.removeEventListener('message', onPageQualityMessage);
@@ -5494,11 +5500,8 @@
         if (speedSaveTimer) { clearTimeout(speedSaveTimer); speedSaveTimer = null; }
         if (sbNoticeTimer) { clearTimeout(sbNoticeTimer); sbNoticeTimer = null; }
         if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
-        ['ytb-sb-notice', 'ytb-sb-panel', 'ytb-toast'].forEach(id => {
-            const el = document.getElementById(id);
-            if (el) el.remove();
-        });
         exitCinema();
+        removeOpenParts();
         endFilterBoot();
     }
 
@@ -5615,6 +5618,7 @@
         try {
             document.dispatchEvent(new CustomEvent(TAKEOVER_EVENT));
             document.addEventListener(TAKEOVER_EVENT, retireInstance, true);
+            removeOpenParts();
         } catch (e) { /* ignore */ }
 
         // Both reads at once. Disabled filtering releases the boot gate at once; enabled installs wait for the

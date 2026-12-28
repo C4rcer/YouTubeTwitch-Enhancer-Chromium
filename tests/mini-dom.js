@@ -6,7 +6,7 @@
 // matching. Supports compound selectors joined by descendant and child
 // combinators; anything else throws so a test can't pass by accident.
 
-const NodeFilter = { SHOW_ELEMENT: 1, SHOW_TEXT: 4 };
+const NodeFilter = { SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128 };
 const IDENT = /^-?[_a-zA-Z -￿][-_a-zA-Z0-9 -￿]*/;
 const parsed = new Map();
 
@@ -270,6 +270,14 @@ class MiniText extends MiniNode {
     get nodeValue() { return this.data; }
 }
 
+class MiniComment extends MiniNode {
+    constructor(data) {
+        super(8);
+        this.data = String(data);
+    }
+    get textContent() { return ''; }        // not part of its parent's text
+}
+
 class MiniFragment extends MiniNode {
     constructor() { super(11); }
     get textContent() { return this.childNodes.map(node => node.textContent).join(''); }
@@ -430,12 +438,14 @@ function createDocument(...bodyChildren) {
         body: documentElement.children[1],
         createElement: tag => new MiniElement(tag),
         createTextNode: text => new MiniText(text),
+        createComment: text => new MiniComment(text),
         createDocumentFragment: () => new MiniFragment(),
         createTreeWalker(root, whatToShow) {
             const nodes = [];
             (function walk(node) {
                 for (const child of node.childNodes) {
                     if ((child.nodeType === 3 && whatToShow & NodeFilter.SHOW_TEXT) ||
+                        (child.nodeType === 8 && whatToShow & NodeFilter.SHOW_COMMENT) ||
                         (child.nodeType === 1 && whatToShow & NodeFilter.SHOW_ELEMENT)) nodes.push(child);
                     walk(child);
                 }

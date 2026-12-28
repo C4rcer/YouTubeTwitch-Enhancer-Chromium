@@ -1637,7 +1637,10 @@
             if (active) {
                 const row = [...list.children].find(node => node.dataset.group === activeGroup);
                 const again = row && row.children[activeControl];
-                (again && !again.disabled ? again : name).focus();
+                // At an end of the list one arrow is off: on to the other.
+                const arrow = again && again.disabled &&
+                    [...row.children].find(node => !node.disabled && /^[↑↓]$/.test(node.textContent));
+                (arrow || (again && !again.disabled ? again : name)).focus();
             }
         }
 

@@ -135,7 +135,8 @@ function loadTwitch(options = {}) {
     vm.createContext(context);
     const pageWindow = vm.runInContext('window', context);
     if (PAGE_SCRIPT) vm.runInContext(PAGE_SCRIPT, context, { filename: 'page-twitch.js' });
-    for (const file of ['feature-core.js', 'player-audio.js']) vm.runInContext(source(file), context, { filename: file });
+    const files = ['feature-core.js', 'player-audio.js', ...(options.experience ? ['twitch-experience.js'] : [])];
+    for (const file of files) vm.runInContext(source(file), context, { filename: file });
     const end = /    init\(\);\r?\n\}\)\(\);\s*$/;
     const code = source('twitch.js');
     if (!end.test(code)) throw new Error('twitch.js no longer ends with init()');

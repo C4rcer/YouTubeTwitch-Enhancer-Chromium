@@ -239,7 +239,7 @@ test('anonymous chat follows the setting from the first page on, also when no Tw
         ['1', { twAnonChat: true, twEnabled: false }, 0, login], ['1', { twAnonChat: true }, 9, anonymous]
     ]) {
         const sent = [];
-        class WebSocket { constructor(url) { this.url = url; } send(data) { sent.push(data); } }
+        class WebSocket { constructor(url) { this.url = url; } send(data) { if (!this) throw new TypeError('not a WebSocket'); sent.push(data); } }
         const localStorage = { getItem: key => key === 'ytbtw-anon' ? noted : null, setItem() {}, removeItem() {} };
         const storage = sharedStorage({ data: { settings } });
         storage.failing = failing;
@@ -942,4 +942,105 @@ test('a navigation pass reuses card decisions instead of reading every card agai
     assert.ok(reads > afterNavigation, 'a filter change reads the card again');
     assert.equal(afterNavigation, 1, 'the navigation pass only builds the cache key');
     assert.ok(card.parentElement.classList.contains('ytbtw-removed'));
+});
+
+/* ---- an update in an open tab ------------------------------------------- */
+
+// Firefox ends the old copy without a word: nothing it listens to reaches it.
+function mortal(doc) {
+    const heard = [], add = doc.addEventListener;
+    doc.addEventListener = (...args) => { heard.push(args); add(...args); };
+    return () => heard.splice(0).forEach(args => doc.removeEventListener(...args));
+}
+
+// These need clicks and focus: elements of page-dom.js throughout.
+const el = pageDom.h;
+const watchPage = () => el('div', { 'data-a-target': 'video-player', 'data-a-player-type': 'channel' },
+    el('div', { class: 'video-player__container' }, el('video', {}), el('button', { 'aria-label': 'Clip (Alt+X)' })));
+const channelCard = login => el('div', { class: 'tw-transition' },
+    el('div', { class: 'side-nav-card' }, el('a', { href: '/' + login }, el('p', {}, login))));
+
+test('after an update nothing the dead copy left stays, and the chat goes back to its place', async () => {
+    const messages = el('div', { class: 'chat-scrollable-area__message-container' }, el('div', { class: 'chat-line__message' }));
+    const shell = el('div', { class: 'chat-shell' }, messages);
+    const doc = pageDom.createDocument(watchPage(), el('div', {}, channelCard('alice'), channelCard('bob')),
+        el('div', { class: 'channel-root__right-column' }, shell, el('div', { class: 'after' })));
+    const column = shell.parentNode;
+    const die = mortal(doc);
+    const old = await openTwitch({ document: doc, experience: true });
+    old.advance(3000);
+    doc.getElementById('ytbtw-player-settings').click();
+    doc.getElementById('ytbtw-chat-overlay-toggle').click();
+    doc.querySelector('.ytbtw-cinema-btn').click();
+    messages.firstChild.classList.add('ytbtw-chat-pending');
+    assert.equal(shell.parentNode.id, 'ytbtw-chat-overlay');
+    const left = [...doc.querySelectorAll('[id^="ytbtw-"], .ytbtw-sidebar-actions')];
+    for (const id of ['ytbtw-player-experience', 'ytbtw-player-panel', 'ytbtw-sidebar-tools', 'ytbtw-dim']) {
+        assert.ok(left.some(node => node.id === id), id);
+    }
+
+    die();
+    const fresh = await openTwitch({ document: doc, experience: true });
+    fresh.advance(3000);
+    assert.deepEqual(left.filter(node => doc.body.contains(node)).map(node => node.id || node.className), []);
+    assert.deepEqual(column.childNodes.map(node => node.className), ['chat-shell', 'after'], 'no placeholder either');
+    assert.equal(messages.querySelectorAll('.ytbtw-chat-pending').length, 0, 'no line waits for it');
+    assert.equal(doc.querySelectorAll('.ytbtw-sidebar-actions').length, 2);
+
+    doc.getElementById('ytbtw-player-settings').click();
+    assert.equal(doc.getElementById('ytbtw-player-panel').hidden, false, 'the new buttons work');
+    doc.getElementById('ytbtw-chat-overlay-toggle').click();
+    assert.equal(shell.parentNode.id, 'ytbtw-chat-overlay');
+    doc.getElementById('ytbtw-chat-overlay-toggle').click();
+    assert.deepEqual(column.childNodes.map(node => node.className), ['chat-shell', 'after']);
+});
+
+test('after an update the clip page has a download button of the new copy', async () => {
+    const doc = pageDom.createDocument(el('video', { src: 'https://clips.example/clip.mp4' }));
+    const die = mortal(doc);
+    const options = { document: doc, host: 'clips.twitch.tv', pathname: '/SomeClip', stored: { data: { settings: { twClipDownload: true } } } };
+    (await openTwitch(options)).advance(2000);
+    const old = doc.getElementById('ytbtw-clipdl');
+    assert.ok(old);
+    die();
+    (await openTwitch(options)).advance(2000);
+    assert.ok(doc.getElementById('ytbtw-clipdl'));
+    assert.notEqual(doc.getElementById('ytbtw-clipdl'), old);
+});
+
+/* ---- smaller things ----------------------------------------------------- */
+
+test('only the player\'s own Clip button announces a clip, not the ones to browse clips', async () => {
+    const button = (label, attrs) => el('button', Object.assign({ 'aria-label': label }, attrs), el('span', {}, 'x'));
+    const own = [button('Clip (Alt+X)'), button('Cortar', { 'data-a-target': 'player-clip-button' })];
+    const others = [button('Next clip', { 'data-a-target': 'clip-feed-next-button' }), button('Previous clip'), button('Expand Top Clips Leaderboard')];
+    const doc = pageDom.createDocument(el('div', { class: 'video-player__container' }, ...own), el('div', {}, ...others));
+    const tab = await openTwitch({ document: doc });
+    const announced = () => tab.storage.read().twClipIntentAt;
+    for (const other of others) { other.firstChild.click(); await flush(); }
+    assert.equal(announced(), undefined);
+    for (const mine of own) {
+        tab.advance(1000);
+        mine.firstChild.click();
+        await flush();
+        assert.equal(announced(), tab.clock.now, mine.getAttribute('aria-label'));
+    }
+});
+
+test('a sidebar group moved to an end keeps the keyboard in its row', async () => {
+    const group = name => ({ id: name, name, channels: [] });
+    const doc = pageDom.createDocument(watchPage(), el('div', {}, channelCard('alice')));
+    const tab = await openTwitch({ document: doc, experience: true,
+        stored: { data: { twitchSidebar: { favorites: [], groups: [group('one'), group('two')] } } } });
+    tab.advance(3000);
+    doc.querySelectorAll('#ytbtw-sidebar-tools button').find(b => b.textContent === 'Manage').click();
+    const press = (name, arrow) => {
+        const button = doc.querySelectorAll('.ytbtw-manager-row').find(row => row.dataset.group === name)
+            .querySelectorAll('button').find(b => b.textContent === arrow);
+        button.focus();
+        button.click();
+        return doc.activeElement.title;
+    };
+    assert.equal(press('two', '↑'), 'Move two down', 'first now: only down is left');
+    assert.equal(press('two', '↓'), 'Move two up');
 });

@@ -507,3 +507,25 @@ test('a video taken off the watched list counts again when it is replayed, not a
     page.at(550);
     assert.equal(page.watched.has(A), true, 'the replay counts');
 });
+
+// Firefox ends the old copy at an update without a word: its page parts stay, and nothing in them works.
+test('after an update in an open tab nothing the dead copy had open stays', async () => {
+    const settings = { ytCinemaButton: true, sbEnabled: true };
+    const old = await watch({ settings, sendMessage: async () => ({ ok: true, segments: [] }) });
+    const doc = old.document;
+    old.fire(doc.querySelector('.ytb-cinema-btn'), 'click');
+    old.fire(doc.querySelector('.ytb-sb-btn'), 'click');
+    old.fire(old.video, 'wheel', { deltaX: 0, deltaY: -3, deltaMode: 1 });
+    const left = ['ytb-dim', 'ytb-sb-panel', 'ytb-vol-overlay'].map(id => doc.getElementById(id));
+    assert.ok(left.every(Boolean));
+
+    doc.dispatchEvent = () => true;         // the takeover reaches nobody
+    const fresh = await openYouTube({ document: doc, url: url(A), data: { settings } });
+    await fresh.clock.advance(1500);
+    assert.deepEqual(left.filter(el => doc.body.contains(el)).map(el => el.id), []);
+    const button = doc.querySelector('.ytb-cinema-btn');
+    assert.equal(button.getAttribute('aria-pressed'), 'false');
+    fresh.fire(button, 'click');
+    fresh.fire(doc.getElementById('ytb-dim'), 'click');
+    assert.equal(doc.getElementById('ytb-dim'), null, 'a click on the dark ends it again');
+});

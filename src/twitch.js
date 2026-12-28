@@ -871,12 +871,12 @@
         : api.storage.local;
     const CLIP_FRESH_MS = 30 * 60 * 1000;
 
+    // The player's own. "Next clip" and the clips leaderboard are for other people's.
+    const CLIP_BUTTON = 'button[data-a-target="player-clip-button"], button[data-test-selector="clip-button"], ' +
+        '.video-player__container button[aria-label*="alt+x" i], ' +
+        '.video-player__container button[aria-label^="Clip"]';
     function nativeClipButton() {
-        return document.querySelector(
-            'button[data-a-target="player-clip-button"], ' +
-            '.video-player__container button[aria-label*="alt+x" i], ' +
-            '.video-player__container button[aria-label^="Clip"]'
-        );
+        return document.querySelector(CLIP_BUTTON);
     }
 
     function ensureClipBar() {
@@ -1042,8 +1042,7 @@
     }
     document.addEventListener('click', (e) => {
         if (retired || !e.target.closest) return;
-        const b = e.target.closest('button[data-a-target="player-clip-button"], ' +
-            'button[data-test-selector="clip-button"], button[aria-label*="Clip" i]');
+        const b = e.target.closest(CLIP_BUTTON);
         if (b && !b.closest('#ytbtw-clipbar')) recordClipIntent();
     }, true);
     document.addEventListener('keydown', (e) => {
@@ -2805,10 +2804,31 @@
         document.removeEventListener(TAKEOVER_EVENT, retireInstance, true);
     }
 
+    // Firefox ends the old copy at an update without telling it: what it added stays, and does nothing any more.
+    function clearLeftovers() {
+        const chat = document.querySelector('#ytbtw-chat-overlay > .ytbtw-overlay-chat-node');
+        if (chat) {
+            chat.classList.remove('ytbtw-overlay-chat-node');
+            const comments = document.createTreeWalker(document.body, NodeFilter.SHOW_COMMENT);
+            while (comments.nextNode()) {
+                const mark = comments.currentNode;
+                if (mark.data !== 'ytbtw-chat-origin') continue;
+                mark.parentNode.replaceChild(chat, mark);
+                break;
+            }
+        }
+        document.querySelectorAll('[id^="ytbtw-"], .ytbtw-sidebar-actions').forEach(el => el.remove());
+        document.querySelectorAll('[data-ytbtw-sidebar-signature]').forEach(card => {
+            delete card.dataset.ytbtwSidebarSignature;      // or the new copy takes the card for done
+        });
+        document.querySelectorAll('.ytbtw-chat-pending').forEach(el => el.classList.remove('ytbtw-chat-pending'));
+    }
+
     async function init() {
         try {
             document.dispatchEvent(new CustomEvent(TAKEOVER_EVENT));
             document.addEventListener(TAKEOVER_EVENT, retireInstance, true);
+            clearLeftovers();
         } catch (e) { /* ignore */ }
         try {
             const stored = await readStored();
