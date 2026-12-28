@@ -172,7 +172,8 @@
         const raw = {
             extensionVersion: cleanText(context && context.version, 30),
             site,
-            activeProfile: profileId || 'default',
+            // Not the id: it is made from the name the user gave.
+            activeProfile: !profileId || profileId === 'default' ? 'default' : 'custom',
             capabilities: {
                 configurableInputs: !!d.inputBindings,
                 playbackProfiles: Array.isArray(d.playbackProfiles),
@@ -876,8 +877,8 @@
             node('div', { class: 'btn-grid' }, [exportBackup, chooseImport]), importFile, preview,
             categoryBox, importModeLabel, applyImport,
             node('label', { class: 'toggle ytb-sync-toggle' }, [syncToggle, node('span', { class: 't-text' }, [
-                node('b', {}, ['Browser sync for supported block lists ', node('span', { class: 'network-badge', text: 'Browser sync' })]),
-                node('small', {}, ['Visible here so Twitch users can see and control the same shared sync state. ', syncState])
+                node('b', {}, ['Browser sync for lists, collections and favourites ', node('span', { class: 'network-badge', text: 'Browser sync' })]),
+                node('small', {}, ['The same switch as in the YouTube settings. Switched off, it also removes the copy in your browser account. ', syncState])
             ])]),
             node('div', { class: 'row ytb-reset-row' }, [resetSettings, resetConfiguration]), dataStatus
         );

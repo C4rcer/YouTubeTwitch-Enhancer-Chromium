@@ -1123,7 +1123,9 @@
             bindVideo();
             if (!runtime.video) return;
             const target = chapterTarget(parseChaptersFromDOM(document), runtime.video.currentTime, action);
-            if (target !== null) seekTo(target);
+            if (target === null) return;
+            seekTo(target);
+            event.detail.moved = true;
         }
         function updateActiveCue() {
             // During an ad the player's clock is the ad's.

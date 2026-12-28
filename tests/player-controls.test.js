@@ -628,6 +628,22 @@ test('a wheel shortcut has no listener while the site is switched off', async ()
     }
 });
 
+test('a chapter key says so when there is no chapter to go to, and stays ours', async () => {
+    const harness = buildHarness({
+        settings: { enabled: true },
+        inputBindings: { youtube: { enabled: true, keyboard: { previousChapter: 'BracketLeft', nextChapter: 'BracketRight' }, mouse: {}, wheel: {} } }
+    });
+    await settle();
+    const press = event => {
+        assert.equal(harness.fire('keydown', Object.assign({}, bracketRight, event)).prevented, true);
+        return harness.document.getElementById('ytb-input-osd').textContent;
+    };
+    const left = { code: 'BracketLeft', key: '[' };
+    assert.deepEqual([press(), press(left)], ['No next chapter', 'No previous chapter']);
+    harness.on('ytb-workspace-action', event => { event.detail.moved = true; });      // as youtube-workspace.js answers
+    assert.deepEqual([press(), press(left)], ['Next chapter', 'Previous chapter']);
+});
+
 test('on Twitch a channel gets its own profile, and the live edge exists on live streams only', async () => {
     const harness = buildHarness({
         settings: { twEnabled: true },

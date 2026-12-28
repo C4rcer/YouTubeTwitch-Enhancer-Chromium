@@ -150,7 +150,7 @@ are never synced.
 - **Cinema mode.** A ◐ button darkens everything around the player.
 - **Import / export / sync.** One-click JSON export/import (merge, no
   duplicates) and optional **browser sync** (e.g. Chrome Sync) so your block
-  lists follow your browser account. What you add or remove on two computers is
+  lists, collections and Twitch favourites follow your browser account. What you add or remove on two computers is
   joined instead of one list replacing the other. Settings stay per-device.
 - **Reduce flashing.** A layout-preserving pre-paint gate waits for settings,
   watched history and initial classification before revealing cards. It fails
@@ -320,7 +320,7 @@ ARIA/keyboard relationships.
 | **Import from file** | Merges into your current list (no duplicates). |
 | **Copy JSON** | Copies the whole block list to the clipboard. |
 | **Clear everything** | Removes all blocked channels, hidden videos, title and comment keywords, and the SponsorBlock whitelist (keeps settings). |
-| **Browser sync** | Keeps the block lists (not settings or watched history) the same on every computer with your browser account. |
+| **Browser sync** | Keeps the block lists, collections, and Twitch favourites and groups (not settings or watched history) the same on every computer with your browser account. Switching it off also removes the copy in your account; a computer that still syncs puts its own back. |
 | **Export / Import watched** | Backs up or merges the separate local watched-history database. |
 | **Clear watched history** | Erases locally recorded watched IDs without changing block lists or settings. |
 

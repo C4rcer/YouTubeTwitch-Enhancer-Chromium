@@ -357,7 +357,7 @@
         return { favorites, groups };
     }
 
-    // sbWhitelist and ytChannelSpeeds stay per-device on purpose: sync promises the block lists only (PRIVACY.md,
+    // sbWhitelist and ytChannelSpeeds stay per-device on purpose: sync promises only the lists it names (PRIVACY.md,
     // settings text).
     function listsOf(data) {
         const d = YTB.normalize(data);
@@ -638,10 +638,15 @@
             const next = YTB.normalize(changes[DATA].newValue);
             const old = changes[DATA].oldValue ? YTB.normalize(changes[DATA].oldValue) : null;
             if (!next.settings.syncBlockLists) {
-                // Switched off: keep no second copy of the lists around.
+                // Switched off: keep no second copy of the lists around, here or in the account. A computer that still
+                // syncs puts its own back.
                 if (old && old.settings.syncBlockLists) {
                     clearTimeout(syncTimer);
-                    syncRun = syncRun.then(() => api.storage.local.remove(BASE_KEY)).catch(() => {});
+                    syncRun = syncRun.then(async () => {
+                        await api.storage.local.remove(BASE_KEY);
+                        await api.storage.sync.remove([META_KEY,
+                            ...Array.from({ length: MAX_CHUNKS }, (_, i) => CHUNK_PREFIX + i)]);
+                    }).catch(() => {});
                 }
                 return;
             }

@@ -285,7 +285,9 @@ test('chapters: those of the video before are not offered on the next one, nor u
     });
     const next = () => {
         page.video.currentTime = 10;
-        dispatch(page.document, new FakeEvent('ytb-workspace-action', { detail: { action: 'nextChapter' } }));
+        const detail = { action: 'nextChapter' };
+        dispatch(page.document, new FakeEvent('ytb-workspace-action', { detail }));
+        assert.equal(!!detail.moved, page.video.currentTime !== 10, 'the key is told whether it moved');
         return page.video.currentTime;
     };
     const listed = () => page.document.querySelectorAll('.ytb-yw-chapter-list .ytb-yw-cue-text').map(n => n.textContent);

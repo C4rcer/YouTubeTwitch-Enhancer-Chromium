@@ -98,6 +98,9 @@ test('diagnostics contain counts and booleans but no stored identities', () => {
     assert.equal(diagnostics.storageCounts.blockedYouTubeChannels, 1);
     assert.equal(text.includes('private-name'), false);
     assert.equal(text.includes('private-video-id'), false);
+    assert.equal(diagnostics.activeProfile, 'default');
+    data.activePlaybackProfiles = { youtube: 'watching-jane-doe' };        // made from the profile's name
+    assert.equal(Settings.diagnosticsFrom(data, { site: 'youtube' }).activeProfile, 'custom');
     assert.equal(text.includes('private-login'), false);
 });
 

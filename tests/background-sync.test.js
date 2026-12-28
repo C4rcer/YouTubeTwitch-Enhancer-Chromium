@@ -447,6 +447,37 @@ test('switching sync off drops the second copy of the lists', async () => {
     assert.equal('ytbSyncBase' in a.local, false, 'and an edit with sync off does not bring it back');
 });
 
+test('switching sync off empties the account, and what is removed meanwhile stays removed', async () => {
+    const cloud = new Cloud();
+    const a = new Device(lists(['Base', 'Old']));
+    await a.advance(5000);
+    await settle(cloud, a);
+    assert.match(JSON.stringify(cloud.server), /Old/);
+    await a.edit(data => { data.settings.syncBlockLists = false; });
+    await settle(cloud, a);
+    assert.deepEqual(cloud.server, {});
+    assert.equal(a.channels(), 'Base,Old', 'the lists here stay');
+    await a.edit(unblock('Old'));
+    await a.edit(data => { data.settings.syncBlockLists = true; });
+    await settle(cloud, a);
+    assert.equal(a.channels(), 'Base');
+});
+
+test('switching sync off on one computer loses the others nothing', async () => {
+    const { cloud, a, b } = await pair(lists(['Base', 'Old']), lists(['Base', 'Old']));
+    const away = new Device(lists(['Base', 'Old']));
+    await away.advance(5000);
+    await settle(cloud, a, b, away);
+    await a.edit(data => { data.settings.syncBlockLists = false; });
+    await settle(cloud, a, b);
+    await b.edit(data => { unblock('Old')(data); block('New')(data); });
+    await b.advance(5000);
+    await settle(cloud, b, a);
+    await settle(cloud, away, b, a);
+    assert.deepEqual([a, b, away].map(dev => dev.channels()), ['Base,Old', 'Base,New', 'Base,New']);
+    assert.match(JSON.stringify(cloud.server), /New/);
+});
+
 test('a short write and a long one that cross leave no mixture behind', async () => {
     const long = Array.from({ length: 60 }, (_, i) => 'Long' + i + 'x'.repeat(300));
     const { cloud, a, b } = await pair(lists(['Base']), lists(['Base']));

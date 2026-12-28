@@ -80,7 +80,7 @@ there by hand is saved with the rest.
 
 ## Optional browser sync
 
-If the user enables **Sync block lists via browser sync**, the extension
+If the user enables **Sync lists via browser sync**, the extension
 shares its YouTube/Twitch blocked channel and category lists, manually hidden
 video IDs, keyword/comment/chat filter lists, and a quota-capped copy of the
 user's local YouTube subscription collections and Twitch sidebar
@@ -89,10 +89,11 @@ Settings, per-channel playback speeds, playback profiles, input bindings,
 settings presets, diagnostics, recent actions, hidden-video metadata,
 SponsorBlock data, recent-clip state, and the watched-history database are not
 synced. The shared copy also holds a random number for each computer that takes
-part, used only to tell their changes apart. Disabling the option stops future
-sharing; an existing browser-sync
-copy may remain under the browser vendor's retention and deletion rules. The
-developer has no access to the browser account or synced data.
+part, used only to tell their changes apart. Disabling the option stops
+sharing and deletes the synced copy (up to version 4.9.0 that copy stayed). A
+computer that still syncs puts its own lists back, and the browser vendor's
+retention and deletion rules apply. The developer has no access to the browser
+account or synced data.
 
 ## Network requests for user-facing features
 
@@ -141,7 +142,7 @@ extension.
 ## Permissions
 
 - **storage**: stores settings, block lists, watched history, and feature state
-  on the device, with optional browser sync for block lists.
+  on the device, with optional browser sync for the lists named above.
 - **unlimitedStorage**: prevents a large, user-controlled watched-history
   database from hitting the normal local extension storage quota or being
   evicted.

@@ -377,12 +377,14 @@
                 ? '.ytp-subtitles-button'
                 : 'button[data-a-target*="caption"], button[aria-pressed][aria-label*="caption" i]');
         case 'previousChapter':
-        case 'nextChapter':
-            document.dispatchEvent(new CustomEvent('ytb-workspace-action', {
-                detail: { action }
-            }));
-            showOsd(action === 'previousChapter' ? 'Previous chapter' : 'Next chapter');
+        case 'nextChapter': {
+            // youtube-workspace.js knows the chapters, and sets `moved` when it went to one.
+            const detail = { action, moved: false };
+            document.dispatchEvent(new CustomEvent('ytb-workspace-action', { detail }));
+            const name = action === 'previousChapter' ? 'previous chapter' : 'next chapter';
+            showOsd(detail.moved ? name[0].toUpperCase() + name.slice(1) : 'No ' + name);
             return true;
+        }
         case 'liveEdge':
             // twitch-experience.js knows where a live stream's downloaded data ends.
             if (SITE !== 'twitch' || !isLiveTwitch()) return false;
